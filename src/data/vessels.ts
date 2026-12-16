@@ -428,7 +428,7 @@ export const RUN_UPGRADE_CARDS: RunUpgradeCard[] = [
     name: 'Proyektil Kembar',
     rarity: 'gold',
     category: 'MULTI-SERANG',
-    desc: 'Menembakkan +1 proyektil/tebasan tambahan setiap kali menyerang dengan sudut menyebar.',
+    desc: 'Menembakkan +1 proyektil tambahan menyebar dengan 100% ATK penuh (tanpa penalti damage).',
   },
   {
     id: 'oil_igniter',
@@ -491,7 +491,73 @@ export const RUN_UPGRADE_CARDS: RunUpgradeCard[] = [
     name: 'Mahkota Raja Emas',
     rarity: 'gold',
     category: 'EKONOMI',
-    desc: 'Langsung dapat +80 Gold & +18 Soul Shard, serta +25% ATK selama HP di atas 60%.',
+    desc: 'Langsung dapat +70 Gold & +10 Soul Shard, serta +22% ATK selama HP di atas 60%.',
+  },
+  {
+    id: 'parry_riposte',
+    name: 'Cermin Pembalik Takdir',
+    rarity: 'violet',
+    category: 'PARRY',
+    desc: 'Parry Deflect memantulkan 3 kilat pencari sekaligus, menghancurkan zirah penyerang (+50% DMG diterima), & pulih +12% HP.',
+  },
+  {
+    id: 'hunter_mark',
+    name: 'Segel Pemburu Fokus',
+    rarity: 'gold',
+    category: 'FOKUS TARGET',
+    desc: 'Target terkunci (Tap musuh / tombol FOKUS) menerima +30% Damage ekstra & meledak saat tewas.',
+  },
+  {
+    id: 'venom_nova',
+    name: 'Kelenjar Racun Purba',
+    rarity: 'cyan',
+    category: 'RACUN AREA',
+    desc: 'Musuh yang tewas meledakkan kabut racun korosif yang meracuni musuh sekitar selama 3,5 detik.',
+  },
+  {
+    id: 'thunder_orb',
+    name: 'Bola Petir Penjaga',
+    rarity: 'gold',
+    category: 'ORBIT',
+    desc: 'Setiap 3 detik memancarkan kilat pelindung otomatis ke musuh terdekat yang mencoba mendekat.',
+  },
+  {
+    id: 'berserk_heart',
+    name: 'Jantung Amuk Naga',
+    rarity: 'violet',
+    category: 'MODE AMUK',
+    desc: 'Ambang Mode Amuk (Rank S) turun dari 18 ke 12 kombo, dan memberi +25% kecepatan serangan.',
+  },
+  {
+    id: 'glacial_core',
+    name: 'Kristal Pembeku Darah',
+    rarity: 'cyan',
+    category: 'KONTROL',
+    desc: 'Serangan kritikal memperlambat gerak & kecepatan serang target sebesar 35% selama 2,2 detik.',
+  },
+];
+
+export const MASTERY_FALLBACK_CARDS: RunUpgradeCard[] = [
+  {
+    id: 'mastery_atk',
+    name: 'Kitab Ketajaman Abadi',
+    rarity: 'gold',
+    category: 'PENGUASAAN',
+    desc: 'Meningkatkan +14% Attack Damage permanen selama sisa ekspedisi ini (dapat ditumpuk).',
+  },
+  {
+    id: 'mastery_vitality',
+    name: 'Kitab Darah Naga',
+    rarity: 'cyan',
+    category: 'PENGUASAAN',
+    desc: 'Menambah +35 Max HP dan langsung memulihkan +45 HP saat ini (dapat ditumpuk).',
+  },
+  {
+    id: 'mastery_fortune',
+    name: 'Kitab Harta Bawah Tanah',
+    rarity: 'gold',
+    category: 'PENGUASAAN',
+    desc: 'Langsung memperoleh +75 Gold dan +1 botol Ramuan Merah untuk lantai berikutnya.',
   },
 ];
 
@@ -540,6 +606,28 @@ export const D20_EVENTS: D20EventDef[] = [
     safeDesc: 'Pulihkan 50% HP & tambah +1 Ramuan Merah.',
     rollLabel: 'Lempar D20 (DC 12) · Teguk Air Roh',
     rollDesc: 'Sukses: Max HP +55, Ultimate 100% & Rune Penembus! Gagal: Keracunan eter (-18% HP saat ini) namun Ultimate terisi penuh.',
+  },
+  {
+    id: 'obsidian_anvil',
+    title: 'Paron Tempa Obsidian',
+    subtitle: 'TEMPA KUTUKAN · D20',
+    desc: 'Palu raksasa tergantung di atas bara abadi. Kamu bisa menempa senjatamu dengan aman atau memukulkan batu jiwa ke intinya.',
+    dc: 11,
+    safeLabel: 'Asah Tepi Senjata',
+    safeDesc: 'Dapatkan +10% ATK selama run ini & +40 Perisai.',
+    rollLabel: 'Lempar D20 (DC 11) · Tempa Inti Bara',
+    rollDesc: 'Sukses: +24% ATK run ini & Relik Cermin Parry! Gagal: Percikan bara (-18% HP saat ini) namun dapat +35 Perisai.',
+  },
+  {
+    id: 'dragon_gambler_shrine',
+    title: 'Kuil Bayangan Sang Penjudi',
+    subtitle: 'TARUHAN BAYANGAN · D20',
+    desc: 'Patung bertopeng dua wajah menadahkan timbangan emas. Berikan persembahan kecil atau pertaruhkan darahmu demi kekuatan kilat.',
+    dc: 10,
+    safeLabel: 'Ambil Koin Persembahan',
+    safeDesc: 'Kantongi +70 Gold & pulihkan +25% HP dengan aman.',
+    rollLabel: 'Lempar D20 (DC 10) · Balik Timbangan Takdir',
+    rollDesc: 'Sukses: +110 Gold, +14 Shard & Sepatu Kilat Hampa! Gagal: Timbangan patah (-20% HP saat ini) namun dapat +45 Gold.',
   },
 ];
 
@@ -646,3 +734,61 @@ export const ARENA_MILESTONES: { name: string; vessel: string; floor: number; sc
   { name: 'Ksatria Besi', vessel: 'Ksatria Hobgoblin', floor: 2, score: 12000 },
   { name: 'Penjaga Gerbang', vessel: 'Goblin Bayangan', floor: 1, score: 4000 },
 ];
+
+export interface ActiveRunCheckpoint {
+  vesselId: VesselId;
+  inheritedSkillId: string | null;
+  blessingId: string;
+  floor: number;
+  room: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  potions: number;
+  ultCharge: number;
+  gold: number;
+  shardsEarned: number;
+  bankedShards: number;
+  score: number;
+  totalKills: number;
+  runLevel: number;
+  runXp: number;
+  xpToNext: number;
+  runElapsedSec: number;
+  shopAtkBonus: number;
+  shopCounts: Record<string, number>;
+  endlessMode: boolean;
+  acquiredCards: string[];
+  savedAt: number;
+}
+
+const CHECKPOINT_KEY = 'dragon_reincarnation_active_run_v3';
+
+export function saveActiveRunCheckpoint(cp: ActiveRunCheckpoint): void {
+  try {
+    localStorage.setItem(CHECKPOINT_KEY, JSON.stringify(cp));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadActiveRunCheckpoint(): ActiveRunCheckpoint | null {
+  try {
+    const raw = localStorage.getItem(CHECKPOINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveRunCheckpoint;
+    if (!parsed || typeof parsed.floor !== 'number' || !VESSELS[parsed.vesselId]) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveRunCheckpoint(): void {
+  try {
+    localStorage.removeItem(CHECKPOINT_KEY);
+  } catch {
+    // ignore
+  }
+}

@@ -4,6 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
+  ActiveRunCheckpoint,
   ElementType,
   PermanentUpgrades,
   VESSELS,
@@ -34,6 +35,15 @@ import {
   getTorchHaloTexture,
 } from './textures3d';
 
+export interface ShopOffer {
+  id: 'reroll' | 'potion' | 'aegis' | 'whetstone' | 'soul_seal';
+  label: string;
+  subLabel: string;
+  cost: number;
+  soldOut: boolean;
+  stockTag: string;
+}
+
 export interface HudSnapshot {
   hp: number;
   maxHp: number;
@@ -44,6 +54,8 @@ export interface HudSnapshot {
   xpToNext: number;
   runTimeSec: number;
   endlessMode: boolean;
+  focusedName: string | null;
+  shopOffers: ShopOffer[];
   ultCharge: number; // 0..100
   dashCooldownPct: number; // 0..1
   potions: number;
@@ -247,6 +259,8 @@ interface EnemyUnit {
   snipeAngle: number;
   telegraphLine?: THREE.Mesh;
   stunTimer: number;
+  armorBrokenTimer?: number;
+  slowTimer?: number;
   burnTimer: number;
   poisonTimer: number;
   dotTick: number;
@@ -396,13 +410,20 @@ export class GameWorld3D {
   private totalKills = 0;
   private gold = 0;
   private shardsEarned = 0;
+  private bankedShards = 0;
   private score = 0;
   private runLevel = 1;
   private runXp = 0;
   private xpToNext = 55;
   private runElapsedSec = 0;
   private shopAtkBonus = 0;
+  private roomShopBought = new Set<string>();
+  private runShopCounts: Record<string, number> = {};
   private endlessMode = false;
+  private focusedEnemyId: number | null = null;
+  private thunderOrbTimer = 2.6;
+  private pointerDownTime = 0;
+  private pointerMovedDist = 0;
   private combo = 0;
   private comboTimer = 0;
   private lastDamageCause = 'Gugur di Penjara Naga Purba';
@@ -579,10 +600,26 @@ export class GameWorld3D {
     this.scene.add(this.ambientEmbers);
   }
 
-  private rebuildArenaGeometry(isBossRoom: boolean): void {
-    while (this.arenaGroup.children.length > 0) {
-      this.arenaGroup.remove(this.arenaGroup.children[0]);
+  private disposeGroupChildren(grp: THREE.Group): void {
+    while (grp.children.length > 0) {
+      const child = grp.children[0];
+      grp.remove(child);
+      child.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh) {
+          m.geometry?.dispose();
+          const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+          for (const mat of mats) {
+            // Dispose per-mesh materials without destroying shared cached CanvasTextures
+            mat.dispose();
+          }
+        }
+      });
     }
+  }
+
+  private rebuildArenaGeometry(isBossRoom: boolean): void {
+    this.disposeGroupChildren(this.arenaGroup);
     this.torches = [];
     this.lavaShaderMats = [];
     this.pillars = [];
@@ -826,23 +863,13 @@ export class GameWorld3D {
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
       if (isChasm) {
-        // Recessed stone rim rails flush with floor (NEVER a floating raised lava carpet!)
-        const railH = 0.14;
-        const railT = 0.24;
-        const northRail = new THREE.Mesh(new THREE.BoxGeometry(w + railT * 2, railH, railT), wallMat);
-        northRail.position.set(0, railH * 0.5, -d * 0.5 - railT * 0.5);
-        const southRail = new THREE.Mesh(new THREE.BoxGeometry(w + railT * 2, railH, railT), wallMat);
-        southRail.position.set(0, railH * 0.5, d * 0.5 + railT * 0.5);
-        const westRail = new THREE.Mesh(new THREE.BoxGeometry(railT, railH, d), wallMat);
-        westRail.position.set(-w * 0.5 - railT * 0.5, railH * 0.5, 0);
-        const eastRail = new THREE.Mesh(new THREE.BoxGeometry(railT, railH, d), wallMat);
-        eastRail.position.set(w * 0.5 + railT * 0.5, railH * 0.5, 0);
+        // Organic jagged volcanic fissure / void rift blended seamlessly into stone floor (ZERO black rectangular frame!)
         const lavaShader = createAnimatedLavaShaderMaterial(biome === 'temple');
         this.lavaShaderMats.push(lavaShader);
-        const pit = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lavaShader);
+        const pit = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.9, d + 0.9), lavaShader);
         pit.rotation.x = -Math.PI / 2;
-        pit.position.y = 0.035;
-        g.add(northRail, southRail, westRail, eastRail, pit);
+        pit.position.y = 0.02;
+        g.add(pit);
       } else {
         const mainBlock = new THREE.Mesh(new THREE.BoxGeometry(w, 1.72, d), wallMat);
         mainBlock.position.y = 0.86;
@@ -1149,13 +1176,17 @@ export class GameWorld3D {
     this.totalKills = 0;
     this.gold = 0;
     this.shardsEarned = 0;
+    this.bankedShards = 0;
     this.score = 0;
     this.runLevel = 1;
     this.runXp = 0;
     this.xpToNext = 55;
     this.runElapsedSec = 0;
     this.shopAtkBonus = 0;
+    this.roomShopBought.clear();
+    this.runShopCounts = {};
     this.endlessMode = false;
+    this.focusedEnemyId = null;
     this.combo = 0;
     this.comboTimer = 0;
     this.undyingAvailable = this.hasInherited('undying_will');
@@ -1165,8 +1196,134 @@ export class GameWorld3D {
     this.enterRoom(1, 1);
   }
 
+  public resumeFromCheckpoint(cp: ActiveRunCheckpoint, permUpgrades: PermanentUpgrades): void {
+    this.vesselId = cp.vesselId;
+    this.inheritedSkillId = cp.inheritedSkillId;
+    this.blessingId = cp.blessingId;
+    this.perm = permUpgrades;
+    this.acquiredCards = [...cp.acquiredCards];
+    this.recomputeSynergies();
+    this.maxHp = cp.maxHp;
+    this.hp = Math.max(20, cp.hp);
+    this.shield = cp.shield;
+    this.maxShield = cp.maxShield;
+    this.potions = cp.potions;
+    this.ultCharge = cp.ultCharge;
+    this.gold = cp.gold;
+    this.shardsEarned = cp.shardsEarned;
+    this.bankedShards = cp.bankedShards;
+    this.score = cp.score;
+    this.totalKills = cp.totalKills;
+    this.runLevel = cp.runLevel;
+    this.runXp = cp.runXp;
+    this.xpToNext = cp.xpToNext;
+    this.runElapsedSec = cp.runElapsedSec;
+    this.shopAtkBonus = cp.shopAtkBonus;
+    this.runShopCounts = { ...(cp.shopCounts || {}) };
+    this.roomShopBought.clear();
+    this.endlessMode = cp.endlessMode;
+    this.focusedEnemyId = null;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.undyingAvailable = this.hasInherited('undying_will');
+    this.paused = false;
+
+    this.rebuildPlayerRig();
+    this.enterRoom(cp.floor, cp.room);
+  }
+
+  public exportCheckpoint(nextFloor = this.floor, nextRoom = this.room): ActiveRunCheckpoint {
+    return {
+      vesselId: this.vesselId,
+      inheritedSkillId: this.inheritedSkillId,
+      blessingId: this.blessingId,
+      floor: nextFloor,
+      room: nextRoom,
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      shield: Math.round(this.shield),
+      maxShield: this.maxShield,
+      potions: this.potions,
+      ultCharge: Math.floor(this.ultCharge),
+      gold: this.gold,
+      shardsEarned: this.shardsEarned,
+      bankedShards: this.bankedShards,
+      score: Math.round(this.score),
+      totalKills: this.totalKills,
+      runLevel: this.runLevel,
+      runXp: this.runXp,
+      xpToNext: this.xpToNext,
+      runElapsedSec: Math.round(this.runElapsedSec),
+      shopAtkBonus: this.shopAtkBonus,
+      shopCounts: { ...this.runShopCounts },
+      endlessMode: this.endlessMode,
+      acquiredCards: [...this.acquiredCards],
+      savedAt: Date.now(),
+    };
+  }
+
+  public consumeUnbankedShards(): number {
+    const delta = Math.max(0, this.shardsEarned - this.bankedShards);
+    this.bankedShards = this.shardsEarned;
+    return delta;
+  }
+
   public getAcquiredCards(): string[] {
     return [...this.acquiredCards];
+  }
+
+  public cycleFocusTarget(): void {
+    const candidates = this.enemies
+      .filter((e) => !e.isAlly && !e.dead && e.hp > 0)
+      .sort((a, b) => {
+        if (a.isBoss !== b.isBoss) return a.isBoss ? -1 : 1;
+        return (
+          Math.hypot(a.x - this.playerX, a.z - this.playerZ) -
+          Math.hypot(b.x - this.playerX, b.z - this.playerZ)
+        );
+      });
+    if (candidates.length === 0) {
+      this.focusedEnemyId = null;
+      this.pushHudSnapshot();
+      return;
+    }
+    const curIdx = candidates.findIndex((c) => c.id === this.focusedEnemyId);
+    const next = curIdx < 0 ? candidates[0] : curIdx + 1 < candidates.length ? candidates[curIdx + 1] : null;
+    this.focusedEnemyId = next ? next.id : null;
+    if (next) {
+      sfx.playCoin();
+      this.addFloatingText(next.x, next.isBoss ? 3.4 : 2.2, next.z, 'TARGET DIKUNCI!', '#ff4d6d', 1.05);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private tryTapFocusAtScreen(clientX: number, clientY: number): void {
+    const rect = this.worldCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const proj = new THREE.Vector3();
+    let best: EnemyUnit | null = null;
+    let bestPx = 56;
+    for (const e of this.enemies) {
+      if (e.isAlly || e.dead || e.hp <= 0) continue;
+      proj.set(e.x, e.isBoss ? 1.8 : 1.1, e.z).project(this.camera);
+      if (proj.z >= 1) continue;
+      const sx = rect.left + (proj.x * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (-proj.y * 0.5 + 0.5) * rect.height;
+      const d = Math.hypot(clientX - sx, clientY - sy);
+      const hitAllowance = e.isBoss ? 72 : 52;
+      if (d < Math.min(bestPx, hitAllowance)) {
+        bestPx = d;
+        best = e;
+      }
+    }
+    if (best) {
+      this.focusedEnemyId = this.focusedEnemyId === best.id ? null : best.id;
+      if (this.focusedEnemyId !== null) {
+        sfx.playCoin();
+        this.addFloatingText(best.x, best.isBoss ? 3.4 : 2.2, best.z, 'TARGET DIKUNCI!', '#ff4d6d', 1.05);
+      }
+      this.pushHudSnapshot();
+    }
   }
 
   public abortRun(): void {
@@ -1187,31 +1344,82 @@ export class GameWorld3D {
     this.enterRoom(this.floor + 1, 1);
   }
 
+  public getShopOffers(): ShopOffer[] {
+    const cnt = (k: string) => this.runShopCounts[k] || 0;
+    const inRoom = (k: string) => this.roomShopBought.has(k);
+    const rerollRoomCnt = this.runShopCounts['reroll_room'] || 0;
+    return [
+      {
+        id: 'reroll',
+        label: 'Acak Ulang Relik',
+        subLabel: 'Ganti 3 kartu',
+        cost: 30 + cnt('reroll') * 25,
+        soldOut: rerollRoomCnt >= 2,
+        stockTag: `${Math.max(0, 2 - rerollRoomCnt)}/2 ruang`,
+      },
+      {
+        id: 'potion',
+        label: '+1 Ramuan Merah',
+        subLabel: 'Maks 5 botol',
+        cost: 45 + cnt('potion') * 25,
+        soldOut: inRoom('potion') || this.potions >= 5,
+        stockTag: this.potions >= 5 ? 'PENUH' : inRoom('potion') ? 'HABIS' : '1/ruang',
+      },
+      {
+        id: 'aegis',
+        label: '+25 HP & Perisai',
+        subLabel: 'Tempa zirah',
+        cost: 55 + cnt('aegis') * 45,
+        soldOut: inRoom('aegis') || cnt('aegis') >= 4,
+        stockTag: cnt('aegis') >= 4 ? 'MAKS 4/4' : inRoom('aegis') ? 'HABIS' : `${cnt('aegis')}/4 run`,
+      },
+      {
+        id: 'whetstone',
+        label: 'Asah Bilah (+10% ATK)',
+        subLabel: 'Tajamkan senjata',
+        cost: 65 + cnt('whetstone') * 50,
+        soldOut: inRoom('whetstone') || cnt('whetstone') >= 4,
+        stockTag:
+          cnt('whetstone') >= 4 ? 'MAKS 4/4' : inRoom('whetstone') ? 'HABIS' : `${cnt('whetstone')}/4 run`,
+      },
+      {
+        id: 'soul_seal',
+        label: 'Segel Kristal Jiwa',
+        subLabel: '+6 Shard & +50% Ult',
+        cost: 125,
+        soldOut: cnt('soul_seal') >= 1,
+        stockTag: cnt('soul_seal') >= 1 ? 'TERBELI 1/1' : '1x / Run',
+      },
+    ];
+  }
+
   public purchaseShopItem(
-    itemId: 'potion' | 'whetstone' | 'aegis' | 'shard_exchange' | 'reroll'
+    itemId: 'potion' | 'whetstone' | 'aegis' | 'soul_seal' | 'reroll'
   ): boolean {
-    const costs: Record<typeof itemId, number> = {
-      reroll: 30,
-      potion: 40,
-      aegis: 50,
-      whetstone: 55,
-      shard_exchange: 85,
-    };
-    const cost = costs[itemId];
-    if (this.gold < cost) return false;
-    this.gold -= cost;
+    const offer = this.getShopOffers().find((o) => o.id === itemId);
+    if (!offer || offer.soldOut || this.gold < offer.cost) return false;
+
+    this.gold -= offer.cost;
+    this.runShopCounts[itemId] = (this.runShopCounts[itemId] || 0) + 1;
+    if (itemId === 'reroll') {
+      this.runShopCounts['reroll_room'] = (this.runShopCounts['reroll_room'] || 0) + 1;
+    } else {
+      this.roomShopBought.add(itemId);
+    }
+
     sfx.playCoin();
     if (itemId === 'potion') {
-      this.potions += 1;
+      this.potions = Math.min(5, this.potions + 1);
     } else if (itemId === 'whetstone') {
-      this.shopAtkBonus += 0.12;
+      this.shopAtkBonus += 0.1;
     } else if (itemId === 'aegis') {
-      this.maxHp += 30;
-      this.hp = Math.min(this.maxHp, this.hp + 30);
-      this.maxShield += 30;
-      this.shield += 30;
-    } else if (itemId === 'shard_exchange') {
-      this.shardsEarned += 8;
+      this.maxHp += 25;
+      this.hp = Math.min(this.maxHp, this.hp + 25);
+      this.maxShield += 25;
+      this.shield += 25;
+    } else if (itemId === 'soul_seal') {
+      this.shardsEarned += 6;
+      this.ultCharge = Math.min(100, this.ultCharge + 50);
     }
     this.pushHudSnapshot();
     return true;
@@ -1224,23 +1432,16 @@ export class GameWorld3D {
     while (this.runXp >= this.xpToNext) {
       this.runXp -= this.xpToNext;
       this.runLevel += 1;
-      this.xpToNext = Math.round(55 + (this.runLevel - 1) * 42);
+      this.xpToNext = Math.round(55 + (this.runLevel - 1) * 45);
       this.maxHp += 10;
       this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.14));
       leveled = true;
     }
     if (leveled) {
       sfx.playLevelUp();
-      this.spawnShockwave(this.playerX, this.playerZ, 4.6, '#44ddff');
-      this.addFloatingText(
-        this.playerX,
-        2.45,
-        this.playerZ,
-        `NAIK LEVEL! LV.${this.runLevel}`,
-        '#63f5ff',
-        1.32
-      );
-      this.showBanner(`NAIK LEVEL LV.${this.runLevel} · +8% ATK & +10 MAX HP!`, 'perfect', 2.2);
+      this.spawnShockwave(this.playerX, this.playerZ, 4.4, '#44ddff');
+      // Single clean HUD notification (NO duplicate 3D + HUD double "NAIK LEVEL"!)
+      this.showBanner(`NAIK LEVEL LV.${this.runLevel} · +8% ATK & +10 MAX HP!`, 'perfect', 2.0);
     }
   }
 
@@ -1286,14 +1487,26 @@ export class GameWorld3D {
   }
 
   public applyUpgradeCard(cardId: string): void {
-    this.acquiredCards.push(cardId);
     sfx.playLevelUp();
-    if (cardId === 'aegis_ward') {
-      this.maxHp += 45;
+    if (cardId === 'mastery_atk') {
+      this.shopAtkBonus += 0.14;
+    } else if (cardId === 'mastery_vitality') {
+      this.maxHp += 35;
       this.hp = Math.min(this.maxHp, this.hp + 45);
-    } else if (cardId === 'greed_crown') {
-      this.gold += 80;
-      this.shardsEarned += 18;
+    } else if (cardId === 'mastery_fortune') {
+      this.gold += 75;
+      this.potions = Math.min(5, this.potions + 1);
+    } else {
+      if (!this.acquiredCards.includes(cardId)) {
+        this.acquiredCards.push(cardId);
+      }
+      if (cardId === 'aegis_ward') {
+        this.maxHp += 45;
+        this.hp = Math.min(this.maxHp, this.hp + 45);
+      } else if (cardId === 'greed_crown') {
+        this.gold += 70;
+        this.shardsEarned += 10;
+      }
     }
     this.recomputeSynergies();
     this.advanceToNextRoom();
@@ -1306,10 +1519,17 @@ export class GameWorld3D {
         this.shardsEarned += 6;
       } else if (eventId === 'chained_royal_chest') {
         this.gold += 65;
-        this.potions += 1;
+        this.potions = Math.min(5, this.potions + 1);
+      } else if (eventId === 'obsidian_anvil') {
+        this.shopAtkBonus += 0.1;
+        this.maxShield += 40;
+        this.shield += 40;
+      } else if (eventId === 'dragon_gambler_shrine') {
+        this.gold += 70;
+        this.healPlayer(Math.round(this.maxHp * 0.25));
       } else {
         this.healPlayer(Math.round(this.maxHp * 0.5));
-        this.potions += 1;
+        this.potions = Math.min(5, this.potions + 1);
       }
       sfx.playCoin();
     } else if (mode === 'roll_win') {
@@ -1323,6 +1543,15 @@ export class GameWorld3D {
         this.shardsEarned += 18;
         if (!this.hasCard('twin_fang')) this.acquiredCards.push('twin_fang');
         else this.shopAtkBonus += 0.2;
+      } else if (eventId === 'obsidian_anvil') {
+        this.shopAtkBonus += 0.24;
+        if (!this.hasCard('parry_riposte')) this.acquiredCards.push('parry_riposte');
+        else this.maxShield += 50;
+      } else if (eventId === 'dragon_gambler_shrine') {
+        this.gold += 110;
+        this.shardsEarned += 14;
+        if (!this.hasCard('phantom_boots')) this.acquiredCards.push('phantom_boots');
+        else this.shopAtkBonus += 0.18;
       } else {
         this.maxHp += 55;
         this.hp = Math.min(this.maxHp, this.hp + 55);
@@ -1333,10 +1562,14 @@ export class GameWorld3D {
       this.recomputeSynergies();
     } else {
       sfx.playHit(true);
-      const lossRatio = eventId === 'abyssal_fountain' ? 0.18 : 0.2;
+      const lossRatio = eventId === 'abyssal_fountain' || eventId === 'obsidian_anvil' ? 0.18 : 0.2;
       this.hp = Math.max(15, Math.round(this.hp * (1 - lossRatio)));
       if (eventId === 'chained_royal_chest') this.gold += 40;
-      else if (eventId === 'abyssal_fountain') this.ultCharge = 100;
+      else if (eventId === 'dragon_gambler_shrine') this.gold += 45;
+      else if (eventId === 'obsidian_anvil') {
+        this.maxShield += 35;
+        this.shield += 35;
+      } else if (eventId === 'abyssal_fountain') this.ultCharge = 100;
     }
     this.advanceToNextRoom();
   }
@@ -1359,6 +1592,9 @@ export class GameWorld3D {
     this.room = room;
     this.portalOpen = false;
     this.roomTransitionLocked = false;
+    this.focusedEnemyId = null;
+    this.roomShopBought.clear();
+    this.runShopCounts['reroll_room'] = 0;
 
     // Roll Dynamic Room Curse for high-adrenaline variety (Room 1-1 starts with Explosive Kegs!)
     const curses: { id: CurseId; label: string }[] = [
@@ -1532,39 +1768,51 @@ export class GameWorld3D {
 
   private spawnMiniBoss(floor: number): void {
     const safe = this.resolveArenaAndPillars(0, -6.4, 1.35);
-    const mesh = buildEnemyMesh('magma_golem');
-    mesh.scale.setScalar(1.68);
+    // 3 Completely Distinct Mini-Boss Archetypes rotating per floor!
+    const variant = (floor - 1) % 3; // 0: Warden Obsidian, 1: Inkuisitor Badai, 2: Algojo Bayangan
+    const rigKind: EnemyKind =
+      variant === 0 ? 'magma_golem' : variant === 1 ? 'cultist' : 'shadow_stalker';
+    const title =
+      variant === 0
+        ? `WARDEN OBSIDIAN · L.${floor}`
+        : variant === 1
+          ? `INKUISITOR BADAI · L.${floor}`
+          : `ALGOJO BAYANGAN · L.${floor}`;
+    const ringHex = variant === 0 ? 0xff4d6d : variant === 1 ? 0x38e2f6 : 0xc084fc;
+
+    const mesh = buildEnemyMesh(rigKind);
+    mesh.scale.setScalar(variant === 0 ? 1.65 : 1.75);
     mesh.position.set(safe.x, 0, safe.z);
     const bossRing = new THREE.Mesh(
       new THREE.RingGeometry(1.15, 1.38, 24),
-      new THREE.MeshBasicMaterial({ color: 0xff4d6d, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: ringHex, side: THREE.DoubleSide })
     );
     bossRing.rotation.x = -Math.PI / 2;
     bossRing.position.y = 0.05;
     mesh.add(bossRing);
     this.entitiesGroup.add(mesh);
 
-    const maxHp = Math.round(640 * (1 + (floor - 1) * 0.62) * this.getTierHpMult());
+    const maxHp = Math.round(660 * (1 + (floor - 1) * 0.62) * this.getTierHpMult());
     this.enemies.push({
       id: this.nextEnemyId++,
-      kind: 'magma_golem',
+      kind: rigKind,
       isBoss: true,
       isMiniBoss: true,
       isElite: true,
       bossPhase: 1,
       isAlly: false,
-      name: `WARDEN OBSIDIAN · L.${floor}`,
+      name: title,
       x: safe.x,
       z: safe.z,
       kbVx: 0,
       kbVz: 0,
-      radius: 1.45,
+      radius: 1.38,
       hp: maxHp,
       maxHp,
-      shieldHp: Math.round(maxHp * 0.16),
-      speed: 3.25 + (floor - 1) * 0.15,
-      atk: Math.round((24 + (floor - 1) * 9) * this.getTierAtkMult()),
-      range: 2.5,
+      shieldHp: variant === 1 ? Math.round(maxHp * 0.28) : Math.round(maxHp * 0.14),
+      speed: (variant === 2 ? 4.8 : variant === 1 ? 3.8 : 3.3) + (floor - 1) * 0.15,
+      atk: Math.round((25 + (floor - 1) * 9) * this.getTierAtkMult()),
+      range: variant === 1 ? 10.5 : 2.4,
       flankSide: 1,
       attackCooldown: 1.1,
       specialTimer: 2.4,
@@ -1716,12 +1964,21 @@ export class GameWorld3D {
   }
 
   private spawnDragonBoss(floor: number): void {
-    const names = [
-      'IGNISVAR · NAGA BARA NERAKA',
-      'VOLTARYX · NAGA BADAI PETIR',
-      'MALAKOR · RAJA NAGA KIAMAT',
+    const campaignNames = [
+      'IGNISVAR · NAGA BARA',
+      'VOLTARYX · NAGA PETIR',
+      'MALAKOR · RAJA KIAMAT',
     ];
-    const bossName = names[Math.min(names.length - 1, floor - 1)];
+    const endlessNames = [
+      'TIAMAT · NAGA ABYSS',
+      'CHRONOVYR · NAGA WAKTU',
+      'AETHERION · NAGA BINTANG',
+      'BAHAMUT · NAGA HAMPA',
+    ];
+    const bossName =
+      floor <= 3
+        ? campaignNames[floor - 1]
+        : `${endlessNames[(floor - 4) % endlessNames.length]} (L.${floor})`;
     const mesh = buildDragonBossMesh(floor);
     mesh.position.set(0, 0, -6.5);
     this.entitiesGroup.add(mesh);
@@ -1735,6 +1992,19 @@ export class GameWorld3D {
     stunRing.position.y = 4.2;
     stunRing.visible = false;
     mesh.add(stunRing);
+
+    const bossShieldOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(2.35, 18, 14),
+      new THREE.MeshBasicMaterial({
+        color: floor === 2 ? 0x38e2f6 : 0xc084fc,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.48,
+      })
+    );
+    bossShieldOrb.position.y = 1.6;
+    bossShieldOrb.visible = false;
+    mesh.add(bossShieldOrb);
 
     this.enemies.push({
       id: this.nextEnemyId++,
@@ -1773,6 +2043,7 @@ export class GameWorld3D {
       allyLife: 9999,
       mesh,
       stunRing,
+      shieldOrb: bossShieldOrb,
       nextSkillTimer: 2.0,
       telegraphState: {
         mode: 'none',
@@ -1797,7 +2068,7 @@ export class GameWorld3D {
   }
 
   private isFrenzy(): boolean {
-    return this.combo >= 18;
+    return this.combo >= (this.hasCard('berserk_heart') ? 12 : 18);
   }
 
   private getEffectiveAtk(): number {
@@ -2016,26 +2287,54 @@ export class GameWorld3D {
     this.bulletTimeTimer = 0.44;
     this.hitStopTimer = 0.04;
     this.invulnTimer = Math.max(this.invulnTimer, 0.65);
-    this.screenFlashAlpha = 0.42;
+    this.screenFlashAlpha = 0.36;
     this.screenFlashColor = '#44ddff';
-    this.shakeIntensity = 0.4;
+    this.shakeIntensity = 0.38;
     this.ultCharge = Math.min(100, this.ultCharge + 32);
     this.combo += 4;
     this.comboTimer = 4.0;
-    this.healPlayer(Math.round(this.maxHp * 0.08));
+    const hasRiposte = this.hasCard('parry_riposte');
+    this.healPlayer(Math.round(this.maxHp * (hasRiposte ? 0.14 : 0.08)));
     sfx.playParryDeflect();
     this.spawnShockwave(this.playerX, this.playerZ, 5.4, '#63f5ff');
-    this.addFloatingText(this.playerX, 2.3, this.playerZ, 'PARRY SEMPURNA! +32% ULT', '#63f5ff', 1.42);
-    this.showBanner('PARRY DEFLECT · BULLET-TIME AKTIF!', 'perfect', 1.4);
+    this.showBanner('PARRY DEFLECT · ZIRAH MUSUH RETAK (+50% DMG)!', 'perfect', 1.5);
 
-    // Push & stun close melee attackers
+    // Visible World AI Reaction to Parry: Stagger & Armor-Break attackers + shatter Boss Phase Shield + panic ranged!
+    let riposteBolts = hasRiposte ? 3 : 1;
     for (const e of [...this.enemies]) {
-      if (!e.isAlly && !e.dead && Math.hypot(e.x - this.playerX, e.z - this.playerZ) <= 4.6) {
+      if (e.isAlly || e.dead) continue;
+      const dist = Math.hypot(e.x - this.playerX, e.z - this.playerZ);
+      // Break Boss Runic/Storm Shield immediately on Parry Deflect!
+      if (e.isBoss && e.shieldHp > 0) {
+        e.shieldHp = 0;
+        if (e.shieldOrb) e.shieldOrb.visible = false;
+        e.armorBrokenTimer = 5.0;
+        e.stunTimer = Math.max(e.stunTimer, 1.4);
+        this.addFloatingText(e.x, 3.2, e.z, 'SEGEL BOS HANCUR!', '#63f5ff', 1.28);
+      }
+      if (dist <= 6.2) {
         const dx = e.x - this.playerX;
         const dz = e.z - this.playerZ;
         const len = Math.max(0.1, Math.hypot(dx, dz));
-        if (!e.isBoss) e.stunTimer = Math.max(e.stunTimer, 1.3);
-        this.damageEnemy(e, this.getEffectiveAtk() * 1.9, 'lightning', true, (dx / len) * 11, (dz / len) * 11);
+        e.armorBrokenTimer = 4.5;
+        if (!e.isBoss) {
+          e.stunTimer = Math.max(e.stunTimer, 1.65);
+          this.addFloatingText(e.x, 2.2, e.z, 'ZIRAH RETAK!', '#63f5ff', 1.05);
+        }
+        this.damageEnemy(e, this.getEffectiveAtk() * 1.9, 'lightning', true, (dx / len) * 12, (dz / len) * 12);
+      } else if ((e.kind === 'bone_archer' || e.kind === 'cultist') && dist < 12) {
+        // Ranged enemies visibly flinch and scatter back when witnessing a Parry!
+        const awayX = e.x - this.playerX;
+        const awayZ = e.z - this.playerZ;
+        const al = Math.max(0.1, Math.hypot(awayX, awayZ));
+        e.kbVx += (awayX / al) * 7.5;
+        e.kbVz += (awayZ / al) * 7.5;
+        e.attackCooldown = Math.max(e.attackCooldown, 0.9);
+      }
+      if (riposteBolts > 0 && dist < 14) {
+        riposteBolts--;
+        this.spawnLightningArc(this.playerX, this.playerZ, e.x, e.z);
+        this.damageEnemy(e, this.getEffectiveAtk() * 1.45, 'lightning', true, 0, 0, true);
       }
     }
   }
@@ -2069,16 +2368,20 @@ export class GameWorld3D {
     this.roomTransitionLocked = true;
     this.paused = true;
     // Clear victory condition upon conquering Floor 3 Ancient Dragon King!
+    // Add bonus directly to `this.score` & `this.shardsEarned` so score NEVER drops when continuing Endless!
     if (this.room === 3 && this.floor === 3 && !this.endlessMode) {
+      this.score += 8000;
+      this.shardsEarned += 25;
+      this.pushHudSnapshot();
       this.callbacks.onCampaignVictory({
         floor: this.floor,
         room: this.room,
         level: this.runLevel,
         runTimeSec: Math.round(this.runElapsedSec),
-        score: Math.round(this.score + 8000),
+        score: Math.round(this.score),
         kills: this.totalKills,
         gold: this.gold,
-        shardsEarned: this.shardsEarned + 25,
+        shardsEarned: this.shardsEarned,
         vesselId: this.vesselId,
         inheritedSkillId: this.inheritedSkillId,
         acquiredCards: [...this.acquiredCards],
@@ -2196,6 +2499,19 @@ export class GameWorld3D {
       }
     }
 
+    // Orbiting Storm Orb relic
+    if (this.hasCard('thunder_orb')) {
+      this.thunderOrbTimer -= dt;
+      if (this.thunderOrbTimer <= 0) {
+        this.thunderOrbTimer = 2.4;
+        const target = this.findNearestEnemy(this.playerX, this.playerZ, 12.5);
+        if (target) {
+          this.spawnLightningArc(this.playerX, this.playerZ, target.x, target.z);
+          this.damageEnemy(target, this.getEffectiveAtk() * 1.15, 'lightning', false, 0, 0, true);
+        }
+      }
+    }
+
     // Flicker braziers & volumetric halos
     for (const t of this.torches) {
       const f = 1 + Math.sin(elapsed * 10 + t.phase) * 0.16;
@@ -2286,14 +2602,32 @@ export class GameWorld3D {
       }
     }
 
-    // Auto-target nearest enemy
+    // Priority Target Focus (Tap enemy / Tab / R / FOKUS button) with auto-nearest fallback!
     const v = VESSELS[this.vesselId];
-    const nearest = this.findNearestEnemy(this.playerX, this.playerZ, v.stats.range + 1.5);
-    if (nearest) {
-      this.playerAngle = Math.atan2(nearest.x - this.playerX, nearest.z - this.playerZ);
+    let focusedUnit: EnemyUnit | null = null;
+    if (this.focusedEnemyId !== null) {
+      focusedUnit =
+        this.enemies.find((u) => u.id === this.focusedEnemyId && !u.isAlly && !u.dead && u.hp > 0) || null;
+      if (!focusedUnit) this.focusedEnemyId = null;
+    }
+    const maxFocusReach = v.stats.range + 4.5;
+    const nearest =
+      focusedUnit && Math.hypot(focusedUnit.x - this.playerX, focusedUnit.z - this.playerZ) <= maxFocusReach
+        ? focusedUnit
+        : this.findNearestEnemy(this.playerX, this.playerZ, v.stats.range + 1.5);
+    const reticleTarget = focusedUnit || nearest;
+    if (reticleTarget) {
+      if (nearest) {
+        this.playerAngle = Math.atan2(nearest.x - this.playerX, nearest.z - this.playerZ);
+      } else if (Math.hypot(moveX, moveZ) > 0.1) {
+        this.playerAngle = Math.atan2(moveX, moveZ);
+      }
       this.targetReticle.visible = true;
-      this.targetReticle.position.set(nearest.x, 0.05, nearest.z);
-      const rs = nearest.isBoss ? 2.15 : 1.0 + Math.sin(elapsed * 8) * 0.09;
+      this.targetReticle.position.set(reticleTarget.x, 0.055, reticleTarget.z);
+      (this.targetReticle.material as THREE.MeshBasicMaterial).color.setHex(
+        focusedUnit ? 0xff3b5c : 0xffcf38
+      );
+      const rs = (reticleTarget.isBoss ? 2.15 : 1.08) + Math.sin(elapsed * 10) * 0.1;
       this.targetReticle.scale.set(rs, rs, 1);
     } else {
       this.targetReticle.visible = false;
@@ -2330,11 +2664,13 @@ export class GameWorld3D {
     this.updateLootOrbs(dt, elapsed);
     this.updateCombatVfx(dt);
 
-    // Smooth Three-Quarter Heroic Follow Camera (always keeps hero cleanly above mobile & desktop HUD!)
+    // Smooth Three-Quarter Heroic Follow Camera (+18% tactical zoom-out during Boss & Mini-Boss fights!)
     const aspect = this.worldCanvas.width / Math.max(1, this.worldCanvas.height);
     const isPortrait = aspect < 0.88;
-    const camHeight = isPortrait ? 16.4 : 13.6;
-    const camZDist = isPortrait ? 14.4 : 12.2;
+    const hasActiveBoss = this.enemies.some((u) => u.isBoss && !u.dead && u.hp > 0);
+    const bossZoom = hasActiveBoss ? 1.18 : 1.0;
+    const camHeight = (isPortrait ? 16.4 : 13.6) * bossZoom;
+    const camZDist = (isPortrait ? 14.4 : 12.2) * bossZoom;
 
     let shakeX = 0;
     let shakeZ = 0;
@@ -2992,6 +3328,14 @@ export class GameWorld3D {
 
     let dmg = rawDmg;
     if (e.isBoss && this.blessingId === 'primordial_flame') dmg *= 1.22;
+    if ((e.armorBrokenTimer ?? 0) > 0) dmg *= 1.5;
+    if (this.focusedEnemyId === e.id) {
+      dmg *= this.hasCard('hunter_mark') ? 1.32 : 1.15;
+    }
+    if (this.hasCard('glacial_core')) {
+      if ((e.slowTimer ?? 0) > 0 || e.stunTimer > 0) dmg *= 1.18;
+      e.slowTimer = Math.max(e.slowTimer ?? 0, 2.6);
+    }
 
     // Cultist Arcane Shield absorbs hits first!
     if (e.shieldHp > 0) {
@@ -3086,9 +3430,32 @@ export class GameWorld3D {
 
     if (e.isAlly) return;
 
+    if (this.focusedEnemyId === e.id) {
+      this.focusedEnemyId = null;
+      if (this.hasCard('hunter_mark')) {
+        this.spawnShockwave(e.x, e.z, 3.6, '#ff3b5c');
+        for (const other of [...this.enemies]) {
+          if (!other.isAlly && !other.dead && Math.hypot(other.x - e.x, other.z - e.z) < 3.5) {
+            this.damageEnemy(other, this.getEffectiveAtk() * 1.4, 'fire', true, 0, 0, true);
+          }
+        }
+      }
+    }
+
+    if (this.hasCard('venom_nova') && (e.burnTimer > 0 || e.poisonTimer > 0)) {
+      this.spawnShockwave(e.x, e.z, 3.3, '#36f28f');
+      for (const other of [...this.enemies]) {
+        if (!other.isAlly && !other.dead && Math.hypot(other.x - e.x, other.z - e.z) < 3.2) {
+          other.poisonTimer = Math.max(other.poisonTimer, 3.5);
+          this.damageEnemy(other, this.getEffectiveAtk() * 1.15, 'acid', false, 0, 0, true);
+        }
+      }
+    }
+
     this.killsInRoom += 1;
     this.totalKills += 1;
-    this.spawnBurstParticles(e.x, 1.0, e.z, e.isBoss ? 0xffb82e : 0xff5a36, e.isBoss ? 36 : 14);
+    // Controlled particle burst on Boss death so white bloom flash never obscures the arena!
+    this.spawnBurstParticles(e.x, 1.0, e.z, e.isBoss ? 0xffb82e : 0xff5a36, e.isBoss ? 18 : 12);
     this.addScorchDecal(e.x, e.z, e.isBoss ? 3.5 : 1.4);
 
     // Erupt physical 3D Magnetized Gold Coins, XP Crystals, Soul Shards & Hearts!
@@ -3289,6 +3656,8 @@ export class GameWorld3D {
 
       if (e.flashTimer > 0) e.flashTimer -= dt;
       if (e.blinkCooldown > 0) e.blinkCooldown -= dt;
+      if ((e.armorBrokenTimer ?? 0) > 0) e.armorBrokenTimer = Math.max(0, (e.armorBrokenTimer ?? 0) - dt);
+      if ((e.slowTimer ?? 0) > 0) e.slowTimer = Math.max(0, (e.slowTimer ?? 0) - dt);
 
       // Burn & Poison DoT
       if (e.burnTimer > 0 || e.poisonTimer > 0) {
@@ -3533,9 +3902,37 @@ export class GameWorld3D {
       return;
     }
 
-    // Special Triggers
+    // Special Triggers (including distinct Mini-Boss Archetypes per Floor!)
     e.specialTimer -= dt;
     if (e.specialTimer <= 0) {
+      if (e.isMiniBoss && e.kind === 'cultist') {
+        // INKUISITOR BADAI (Floor 2 / 5 / 8): Storm Teleport + 8-Way Lightning Nova + Twin Storm Mortars!
+        e.specialTimer = 2.6;
+        const bx = THREE.MathUtils.clamp(-this.playerX * 0.7, -7.5, 7.5);
+        const bz = THREE.MathUtils.clamp(-this.playerZ * 0.55, -8.5, 5.5);
+        const safe = this.resolveArenaAndPillars(bx, bz, e.radius);
+        this.spawnBurstParticles(e.x, 1.1, e.z, 0x38e2f6, 12);
+        e.x = safe.x;
+        e.z = safe.z;
+        this.spawnShockwave(e.x, e.z, 4.2, '#44ddff');
+        this.addFloatingText(e.x, 2.6, e.z, 'BADAI INKUISITOR!', '#44ddff', 1.15);
+        for (let k = 0; k < 8; k++) {
+          this.fireEnemyProjectile(e.x, e.z, (k * Math.PI * 2) / 8 + elapsed, Math.round(e.atk * 0.85), 0x38e2f6, 12.6);
+        }
+        this.spawnEnemyMortar(this.playerX, this.playerZ, Math.round(e.atk * 1.15), 2.5, true);
+        return;
+      }
+      if (e.isMiniBoss && e.kind === 'shadow_stalker') {
+        // ALGOJO BAYANGAN (Floor 3 / 6 / 9): Phantom Cross-Slash Fan + Shadow Backstab!
+        e.specialTimer = 2.4;
+        const aim = this.predictAimAngle(e.x, e.z, 17.5);
+        for (const off of [-0.44, -0.22, 0, 0.22, 0.44]) {
+          this.fireEnemyProjectile(e.x, e.z, aim + off, Math.round(e.atk * 0.9), 0xc084fc, 16.5);
+        }
+        e.stealthTimer = 0.48;
+        this.addFloatingText(e.x, 2.5, e.z, 'TEBASAN ALGOJO!', '#e879f9', 1.15);
+        return;
+      }
       if (e.kind === 'orc_brute' && dist < 7.8 && dist > 2.0) {
         e.specialTimer = e.isElite ? 2.6 : 3.5;
         e.chargeWindup = 0.45;
@@ -3623,14 +4020,15 @@ export class GameWorld3D {
       }
     }
 
-    // Smart Movement: Kiting for Ranged + Pincer Flanking for Melee!
+    // Smart Movement: Active Sprint-Kiting for Ranged + Wide Pincer Flanking for Melee!
     const isRanged = e.kind === 'bone_archer' || e.kind === 'cultist';
-    const spd = e.speed * auraSlow;
+    const chillMult = (e.slowTimer ?? 0) > 0 ? 0.68 : 1;
+    const spd = e.speed * auraSlow * chillMult;
 
-    if (isRanged && dist < 5.0) {
+    if (isRanged && dist < 5.8) {
       // Cultist Shadow-Blink escape when cornered!
-      if (e.kind === 'cultist' && dist < 3.4 && e.blinkCooldown <= 0) {
-        e.blinkCooldown = 5.5;
+      if (e.kind === 'cultist' && dist < 3.8 && e.blinkCooldown <= 0) {
+        e.blinkCooldown = 5.0;
         const bx = THREE.MathUtils.clamp(-this.playerX * 0.75, -8.5, 8.5);
         const bz = THREE.MathUtils.clamp(-this.playerZ * 0.65, -9.5, 6.5);
         const safe = this.resolveArenaAndPillars(bx, bz, e.radius);
@@ -3639,11 +4037,11 @@ export class GameWorld3D {
         e.z = safe.z;
         this.addFloatingText(e.x, 2.2, e.z, 'BLINK!', '#e879f9', 1.0);
       } else {
-        // Active Backpedal + Side-Strafe Kiting!
-        const awayAng = Math.atan2(-dx, -dz) + e.flankSide * 0.55;
+        // Active Sprint-Backpedal + Side-Strafe Kiting (1.32x retreat burst so archers visibly kite!)
+        const awayAng = Math.atan2(-dx, -dz) + e.flankSide * 0.58;
         const res = this.resolveArenaAndPillars(
-          e.x + Math.sin(awayAng) * spd * dt,
-          e.z + Math.cos(awayAng) * spd * dt,
+          e.x + Math.sin(awayAng) * spd * 1.32 * dt,
+          e.z + Math.cos(awayAng) * spd * 1.32 * dt,
           e.radius
         );
         e.x = res.x;
@@ -3653,9 +4051,9 @@ export class GameWorld3D {
       // Squad Pincer Flanking target offset for melee units!
       let tx = this.playerX;
       let tz = this.playerZ;
-      if (!isRanged && dist > 3.2) {
-        const perpX = (-dz / dist) * e.flankSide * 2.4;
-        const perpZ = (dx / dist) * e.flankSide * 2.4;
+      if (!isRanged && dist > 2.8) {
+        const perpX = (-dz / dist) * e.flankSide * 3.3;
+        const perpZ = (dx / dist) * e.flankSide * 3.3;
         tx += perpX;
         tz += perpZ;
       }
@@ -3705,26 +4103,58 @@ export class GameWorld3D {
       ud.wingR.rotation.z = -flap;
     }
 
+    const bossArchetype = (this.floor - 1) % 3; // 0: Ignisvar/Magma, 1: Voltaryx/Storm, 2: Malakor/Eclipse
     const hpPct = boss.hp / boss.maxHp;
     if ((boss.bossPhase ?? 1) === 1 && hpPct <= 0.65) {
       boss.bossPhase = 2;
       boss.speed *= 1.2;
       sfx.playDragonRoar();
-      this.shakeIntensity = 0.6;
-      this.showBanner(`FASE 2 · AMUKAN ${boss.name}!`, 'warn', 2.8);
-      for (let k = 0; k < 12; k++) {
-        this.fireEnemyProjectile(boss.x, boss.z, (k * Math.PI * 2) / 12, Math.round(boss.atk * 0.78), 0xff4500, 12.8);
+      this.shakeIntensity = 0.55;
+      if (bossArchetype === 0) {
+        // IGNISVAR: Ignites all oil pools & hurls 6 Splitting Magma Boulders!
+        this.showBanner(`FASE 2 · LAUTAN BARA ${boss.name}!`, 'warn', 2.8);
+        this.triggerElementalPoolsNear(0, 0, 22, 'fire');
+        for (let k = 0; k < 6; k++) {
+          this.fireEnemyProjectile(boss.x, boss.z, (k * Math.PI * 2) / 6, Math.round(boss.atk * 0.9), 0xff6a00, 11.2, true);
+        }
+      } else if (bossArchetype === 1) {
+        // VOLTARYX: Activates Storm Aegis Shield (broken instantly by PARRY!) & electrifies pools + 4 Storm Pillars!
+        boss.shieldHp = Math.round(boss.maxHp * 0.18);
+        if (boss.shieldOrb) boss.shieldOrb.visible = true;
+        this.showBanner(`FASE 2 · SEGEL PETIR ${boss.name} (PARRY UNTUK HANCURKAN)!`, 'warn', 3.2);
+        this.triggerElementalPoolsNear(0, 0, 22, 'lightning');
+        for (const [mx, mz] of [[-5.5, -3.5], [5.5, -3.5], [-5.5, 4.5], [5.5, 4.5]]) {
+          this.spawnEnemyMortar(mx, mz, Math.round(boss.atk * 1.15), 2.8, true);
+        }
+      } else {
+        // MALAKOR / ABYSS KING: Eclipse Runic Shield (broken by PARRY!) + Shadow Assassin Ambush + Void Spiral!
+        boss.shieldHp = Math.round(boss.maxHp * 0.22);
+        if (boss.shieldOrb) boss.shieldOrb.visible = true;
+        this.showBanner(`FASE 2 · GERHANA ${boss.name} (PARRY UNTUK PECAHKAN SEGEL)!`, 'warn', 3.2);
+        for (let k = 0; k < 12; k++) {
+          this.fireEnemyProjectile(boss.x, boss.z, (k * Math.PI * 2) / 12, Math.round(boss.atk * 0.8), 0xc084fc, 12.6);
+        }
+        this.totalEnemiesInRoom += 2;
+        this.spawnSummonPortal(-6.5, 2.0, 'shadow_stalker', true);
+        this.spawnSummonPortal(6.5, 2.0, 'shadow_stalker', false);
       }
-      this.spawnSummonPortal(-6.5, 2.0, 'shadow_stalker', true);
-      this.spawnSummonPortal(6.5, 2.0, 'shadow_stalker', false);
-    } else if ((boss.bossPhase ?? 1) === 2 && hpPct <= 0.3) {
+    } else if ((boss.bossPhase ?? 1) === 2 && hpPct <= 0.32) {
       boss.bossPhase = 3;
       boss.speed *= 1.18;
       sfx.playDragonRoar();
-      this.shakeIntensity = 0.75;
-      this.showBanner(`FASE 3 · KIAMAT ${boss.name}! PARRY UNTUK BERTAHAN!`, 'warn', 3.2);
-      for (let k = 0; k < 16; k++) {
-        this.fireEnemyProjectile(boss.x, boss.z, (k * Math.PI * 2) / 16, Math.round(boss.atk * 0.85), 0xff1e42, 13.8);
+      this.shakeIntensity = 0.68;
+      this.showBanner(`FASE 3 · KIAMAT ${boss.name}! PARRY UNTUK BALIKKAN SERANGAN!`, 'warn', 3.2);
+      const col = bossArchetype === 1 ? 0x38e2f6 : bossArchetype === 2 ? 0xe879f9 : 0xff1e42;
+      for (let k = 0; k < 14; k++) {
+        this.fireEnemyProjectile(
+          boss.x,
+          boss.z,
+          (k * Math.PI * 2) / 14,
+          Math.round(boss.atk * 0.85),
+          col,
+          13.4,
+          bossArchetype === 0 && k % 3 === 0
+        );
       }
     }
 
@@ -4315,22 +4745,25 @@ export class GameWorld3D {
     }
 
     const proj = new THREE.Vector3();
-    const padX = 58 * dpr;
-    const padTop = 76 * dpr;
-    const padBot = 104 * dpr;
+    const isNarrowHud = w / Math.max(1, dpr) < 740;
+    const hasBossHud = this.enemies.some((e) => e.isBoss && !e.dead && e.hp > 0);
+    const padTop = (isNarrowHud ? (hasBossHud ? 198 : 150) : 96) * dpr;
+    const padBot = 110 * dpr;
     for (const ft of this.floatTexts) {
       proj.set(ft.worldX, ft.worldY, ft.worldZ);
       proj.project(this.camera);
       if (proj.z >= 1) continue;
-      const sx = THREE.MathUtils.clamp((proj.x * 0.5 + 0.5) * w, padX, Math.max(padX, w - padX));
-      const sy = THREE.MathUtils.clamp((-proj.y * 0.5 + 0.5) * h, padTop, Math.max(padTop, h - padBot));
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.45);
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      const px = Math.round(14.5 * ft.scale * dpr);
+      const px = Math.round(14 * ft.scale * dpr);
       ctx.font = `900 ${px}px "Chakra Petch", "Bahnschrift", sans-serif`;
       ctx.textAlign = 'center';
+      // Measure actual rendered string width so wide callouts ("AIR TERSETRUM · STUN!") NEVER clip off screen edges!
+      const halfTextW = Math.min(w * 0.46, ctx.measureText(ft.text).width * 0.52 + 16 * dpr);
+      const sx = THREE.MathUtils.clamp((proj.x * 0.5 + 0.5) * w, halfTextW, Math.max(halfTextW, w - halfTextW));
+      const sy = THREE.MathUtils.clamp((-proj.y * 0.5 + 0.5) * h, padTop, Math.max(padTop, h - padBot));
       ctx.lineWidth = 3.2 * dpr;
       ctx.strokeStyle = '#061326';
       ctx.strokeText(ft.text, sx, sy);
@@ -4343,6 +4776,10 @@ export class GameWorld3D {
   private pushHudSnapshot(): void {
     const v = VESSELS[this.vesselId];
     const bossUnit = this.enemies.find((e) => e.isBoss && e.hp > 0) || null;
+    const focusedUnit =
+      this.focusedEnemyId !== null
+        ? this.enemies.find((e) => e.id === this.focusedEnemyId && !e.isAlly && !e.dead && e.hp > 0) || null
+        : null;
     const cdBase = this.hasCard('phantom_boots') ? 1.25 : 1.9;
 
     this.callbacks.onHudUpdate({
@@ -4375,6 +4812,8 @@ export class GameWorld3D {
       critPct: Math.round(this.getEffectiveCrit() * 100),
       roomCurse: this.roomCurseLabel,
       synergies: [...this.activeSynergies],
+      focusedName: focusedUnit ? focusedUnit.name : null,
+      shopOffers: this.getShopOffers(),
       boss: bossUnit
         ? {
             name: bossUnit.name,
@@ -4428,6 +4867,9 @@ export class GameWorld3D {
       this.triggerUltimate();
     } else if (e.code === 'KeyE' || e.code === 'KeyF') {
       this.useCrimsonPotion();
+    } else if (e.code === 'Tab' || e.code === 'KeyR') {
+      e.preventDefault();
+      this.cycleFocusTarget();
     }
   };
 
@@ -4440,6 +4882,8 @@ export class GameWorld3D {
     sfx.unlock();
     this.pointerActive = true;
     this.pointerId = e.pointerId;
+    this.pointerDownTime = performance.now();
+    this.pointerMovedDist = 0;
     this.joyOriginX = e.clientX;
     this.joyOriginY = e.clientY;
     this.joyCurrX = e.clientX;
@@ -4454,6 +4898,7 @@ export class GameWorld3D {
     const dy = e.clientY - this.joyOriginY;
     const maxR = 46;
     const dist = Math.hypot(dx, dy);
+    this.pointerMovedDist = Math.max(this.pointerMovedDist, dist);
     if (dist > maxR) {
       this.joyCurrX = this.joyOriginX + (dx / dist) * maxR;
       this.joyCurrY = this.joyOriginY + (dy / dist) * maxR;
@@ -4469,6 +4914,10 @@ export class GameWorld3D {
 
   private onPointerUp = (e: PointerEvent) => {
     if (e.pointerId === this.pointerId) {
+      // Quick stationary tap on an enemy locks manual Priority Target Focus!
+      if (!this.paused && performance.now() - this.pointerDownTime < 240 && this.pointerMovedDist < 14) {
+        this.tryTapFocusAtScreen(e.clientX, e.clientY);
+      }
       this.pointerActive = false;
       this.joyVecX = 0;
       this.joyVecZ = 0;

@@ -160,6 +160,88 @@ input:focus-visible {
   pointer-events: none;
 }
 
+.poster-img.poster-backdrop {
+  opacity: 0.34;
+  filter: saturate(0.82) brightness(0.65) blur(1.5px);
+}
+
+/* Live 3D Active-Vessel Hero Stage on Home Screen */
+.home-hero-stage {
+  position: absolute;
+  top: 64px;
+  right: max(4vw, 24px);
+  bottom: 24px;
+  width: min(50vw, 580px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.home-hero-aura {
+  position: absolute;
+  width: min(380px, 78%);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--hero-tint, #44ddff) 38%, transparent) 0%,
+    rgba(10, 28, 52, 0.08) 58%,
+    transparent 74%
+  );
+  filter: blur(10px);
+  pointer-events: none;
+}
+
+.home-hero-canvas-host {
+  position: relative;
+  width: 100%;
+  height: min(440px, 68vh);
+  touch-action: none;
+  cursor: grab;
+}
+
+.home-hero-canvas-host:active {
+  cursor: grabbing;
+}
+
+.home-hero-caption {
+  margin-top: -10px;
+  padding: 5px 14px 6px;
+  border-radius: 999px;
+  background: rgba(6, 18, 34, 0.86);
+  border: 1px solid color-mix(in srgb, var(--hero-tint, #44ddff) 65%, #1e3a5f);
+  box-shadow: 0 8px 20px rgba(0, 8, 22, 0.65);
+  text-align: center;
+  pointer-events: none;
+}
+
+.hero-tier-chip {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.64rem;
+  letter-spacing: 0.12em;
+  color: var(--hero-tint, #44ddff);
+}
+
+.home-hero-caption strong {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 0.96rem;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+}
+
+.home-hero-caption small {
+  display: block;
+  font-size: 0.66rem;
+  color: #a9c7e4;
+}
+
 .cover-mist {
   position: absolute;
   inset: 0;
@@ -374,12 +456,61 @@ input:focus-visible {
 .active-vessel-showcase {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 7px 12px;
+  gap: 9px;
+  padding: 7px 10px;
   border-radius: 12px;
   background: linear-gradient(125deg, rgba(14, 34, 62, 0.92), rgba(7, 19, 36, 0.95));
   border: 1.5px solid var(--v-tint, #44ddff);
   box-shadow: 0 8px 20px rgba(0, 8, 22, 0.55), inset 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.vessel-cycle-btn {
+  min-width: 34px;
+  min-height: 44px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(173, 232, 255, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #e6f6ff;
+  flex-shrink: 0;
+}
+
+.btn-resume-run {
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 12px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(135deg, rgba(14, 90, 96, 0.95), rgba(11, 43, 74, 0.96));
+  border: 1.5px solid #44ddff;
+  box-shadow: 0 6px 16px rgba(0, 10, 26, 0.6), inset 0 1px rgba(155, 248, 255, 0.4);
+  text-align: left;
+}
+
+.resume-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.resume-meta strong {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.88rem;
+  color: #ecfeff;
+}
+
+.resume-meta small {
+  display: block;
+  font-size: 0.72rem;
+  color: #a5f3fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .avs-meta {
@@ -435,26 +566,30 @@ input:focus-visible {
 /* Primary Golden Start Button & Sub-Actions */
 .cta-deploy-wrap {
   position: relative;
-  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 2px;
   filter: drop-shadow(0 5px 0 #6e3605) drop-shadow(0 12px 18px rgba(0, 10, 26, 0.72));
 }
 
 .mission-ribbon {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translate(-50%, -52%);
+  position: relative;
   z-index: 3;
+  max-width: 96%;
+  margin-bottom: -7px;
   background: linear-gradient(120deg, #112b4e, #183b61);
   color: #f4fbff;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 0.72rem;
-  letter-spacing: 0.09em;
-  padding: 3px 18px 4px;
-  white-space: nowrap;
-  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
-  box-shadow: inset 0 2px #7be8ff;
+  font-size: 0.69rem;
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+  text-align: center;
+  padding: 3px 14px 4px;
+  white-space: normal;
+  border-radius: 6px;
+  border: 1px solid rgba(123, 232, 255, 0.55);
 }
 
 .btn-start-gold {
@@ -629,43 +764,58 @@ input:focus-visible {
 
 @media (max-aspect-ratio: 4/5) {
   .poster-img {
-    height: 62%;
+    height: 54%;
     object-position: 50% 18%;
+  }
+  .home-hero-stage {
+    top: max(54px, calc(env(safe-area-inset-top) + 46px));
+    left: 0;
+    right: 0;
+    bottom: auto;
+    width: 100%;
+    height: 29vh;
+    max-height: 245px;
+  }
+  .home-hero-canvas-host {
+    height: 100%;
+  }
+  .home-hero-caption {
+    display: none;
   }
   .cover-mist {
     background: linear-gradient(
       180deg,
       rgba(4, 13, 27, 0.52) 0%,
-      rgba(4, 13, 27, 0.02) 16%,
-      rgba(4, 13, 27, 0.14) 35%,
-      rgba(6, 17, 33, 0.88) 53%,
-      #061120 64%,
+      rgba(4, 13, 27, 0.06) 18%,
+      rgba(4, 13, 27, 0.28) 34%,
+      rgba(6, 17, 33, 0.92) 48%,
+      #061120 60%,
       #061120 100%
     );
   }
   .home-deck {
     justify-content: flex-end;
     align-items: center;
-    padding: 64px 14px max(12px, env(safe-area-inset-bottom)) 14px;
+    padding: 58px 14px max(10px, env(safe-area-inset-bottom)) 14px;
   }
   .home-deck-inner {
     width: 100%;
     max-width: 420px;
-    gap: 8px;
+    gap: 6px;
   }
   .logo-silver {
-    font-size: clamp(1.9rem, 8.2vw, 2.4rem);
+    font-size: clamp(1.75rem, 7.6vw, 2.25rem);
   }
   .logo-gold {
-    font-size: clamp(1.5rem, 6.5vw, 1.92rem);
+    font-size: clamp(1.38rem, 6vw, 1.8rem);
   }
   .btn-start-gold {
-    min-height: 56px;
-    font-size: 1.28rem;
+    min-height: 52px;
+    font-size: 1.22rem;
   }
   .tile-btn {
-    min-height: 46px;
-    font-size: 0.85rem;
+    min-height: 44px;
+    font-size: 0.82rem;
   }
 }
 
@@ -975,6 +1125,21 @@ input:focus-visible {
   background: #c9184a;
   color: #ffffff;
   box-shadow: 0 0 10px rgba(255, 50, 90, 0.85);
+}
+
+.focus-lock-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(136, 19, 55, 0.92);
+  border-left: 2.5px solid #ff4d6d;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.64rem;
+  color: #ffe4e6;
 }
 
 .synergy-chips {
@@ -1715,12 +1880,17 @@ dialog.game-dialog::backdrop {
   }
 }
 
-/* 3-Card Mid-Run Roguelite Upgrade Picker */
+/* 3-Card Mid-Run Roguelite Upgrade Picker (Compact so Merchant never clips!) */
+.compact-modal-head {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+}
+
 .choices-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 8px;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 .choice-card {
@@ -1728,17 +1898,24 @@ dialog.game-dialog::backdrop {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
-  padding: 16px 13px;
-  border-radius: 11px;
+  gap: 8px;
+  padding: 11px 11px;
+  border-radius: 10px;
   text-align: left;
   background: radial-gradient(
     circle at 50% 0%,
     rgba(68, 221, 255, 0.24),
     #0e233b 76%
   );
-  border-top: 3.5px solid var(--shade);
+  border-top: 3px solid var(--shade);
   box-shadow: inset 0 0 0 1.5px rgba(114, 195, 255, 0.28);
+}
+
+.choice-card-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 5px;
 }
 
 .choice-card.gold {
@@ -1755,40 +1932,58 @@ dialog.game-dialog::backdrop {
   display: inline-block;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 0.68rem;
-  letter-spacing: 0.1em;
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
   color: var(--shade);
 }
 
 .choice-card h3 {
-  margin: 4px 0 6px;
+  margin: 1px 0 0;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 1.12rem;
+  font-size: 0.98rem;
+  line-height: 1.15;
   color: #fff;
 }
 
 .choice-card p {
   margin: 0;
-  font-size: 0.83rem;
-  line-height: 1.48;
+  font-size: 0.78rem;
+  line-height: 1.38;
   color: #cde0f2;
 }
 
 .choice-pick-tag {
   align-self: flex-start;
-  padding: 6px 14px;
+  padding: 4px 12px;
   clip-path: var(--angle-sm);
   background: var(--shade);
   color: #08182c;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 0.8rem;
+  font-size: 0.74rem;
 }
 
 @media (max-width: 680px) {
   .choices-grid {
     grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .choice-card {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .choice-card p {
+    font-size: 0.74rem;
+    line-height: 1.3;
+  }
+  .merchant-strip {
+    margin-top: 8px;
+    padding: 8px 9px;
+  }
+  .merchant-btn {
+    min-height: 54px;
+    padding: 6px 8px;
   }
 }
 
@@ -1936,53 +2131,98 @@ dialog.game-dialog::backdrop {
 }
 
 .merchant-strip {
-  margin-top: 14px;
-  padding: 12px;
+  margin-top: 10px;
+  padding: 10px 11px;
   border-radius: 10px;
-  background: rgba(7, 20, 38, 0.84);
-  border: 1px solid rgba(255, 206, 56, 0.35);
+  background: rgba(7, 20, 38, 0.88);
+  border: 1px solid rgba(255, 206, 56, 0.38);
 }
 
 .merchant-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 6px;
   font-family: var(--font-display);
-  font-size: 0.84rem;
+  font-size: 0.8rem;
 }
 
 .shop-toast {
   display: block;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   color: #4ade80;
   font-weight: 700;
-  font-size: 0.78rem;
+  font-size: 0.75rem;
 }
 
 .merchant-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 7px;
 }
 
 .merchant-btn {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: space-between;
   gap: 4px;
-  padding: 9px 10px;
+  padding: 7px 9px;
   border-radius: 8px;
   background: linear-gradient(145deg, #1b3858, #0e223b);
   border: 1px solid rgba(114, 195, 255, 0.38);
   text-align: left;
-  min-height: 54px;
+  min-height: 62px;
+}
+
+.merchant-btn.sold-out {
+  background: rgba(15, 28, 46, 0.65);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.merchant-btn-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.merchant-stock-tag {
+  font-style: normal;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.62rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(68, 221, 255, 0.16);
+  color: #9be7ff;
+}
+
+.merchant-btn.sold-out .merchant-stock-tag {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
 }
 
 .merchant-btn b {
-  font-size: 0.78rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
   color: #eef8ff;
+}
+
+.merchant-btn-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.merchant-btn-foot small {
+  font-size: 0.65rem;
+  color: #9fc2e2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .merchant-btn span {
@@ -1990,6 +2230,7 @@ dialog.game-dialog::backdrop {
   font-weight: 800;
   font-size: 0.78rem;
   color: var(--gold);
+  flex-shrink: 0;
 }
 
 @media (max-width: 680px) {

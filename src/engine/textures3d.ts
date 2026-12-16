@@ -203,28 +203,41 @@ export function getDungeonFloorPBR(biome: 'crypt' | 'magma' | 'temple') {
       let d1 = 99;
       let d2 = 99;
       let cellTone = 0.5;
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          const cx0 = Math.floor(nx) + ox;
-          const cy0 = Math.floor(ny) + oy;
-          const wx = ((cx0 % gridN) + gridN) % gridN;
-          const wy = ((cy0 % gridN) + gridN) % gridN;
-          const p = pts[wy * gridN + wx];
-          const dx = p.x + (cx0 - wx) - nx;
-          const dy = p.y + (cy0 - wy) - ny;
-          // Chebyshev/Euclidean blend for medieval cut-stone slabs
-          const dist = Math.hypot(dx, dy) * 0.72 + Math.max(Math.abs(dx), Math.abs(dy)) * 0.34;
-          if (dist < d1) {
-            d2 = d1;
-            d1 = dist;
-            cellTone = p.tone;
-          } else if (dist < d2) {
-            d2 = dist;
+      // Distinct architectural tile geometry per biome (NEVER just recolored identical tiles!):
+      // - crypt: irregular medieval Voronoi flagstones
+      // - magma: volcanic shattered angular basalt plates
+      // - temple: grand royal diamond-checkered sanctum marble with gold joints
+      let edgeDist = 0.2;
+      if (biome === 'temple') {
+        const u = ((px / S) * 4 + (py / S) * 4) % 1;
+        const v = (((px / S) * 4 - (py / S) * 4) % 1 + 1) % 1;
+        edgeDist = Math.min(Math.min(u, 1 - u), Math.min(v, 1 - v)) * 0.65;
+        cellTone = ((Math.floor((px / S) * 4 + (py / S) * 4) + Math.floor((px / S) * 4 - (py / S) * 4)) & 1) === 0 ? 0.85 : 0.28;
+      } else {
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const cx0 = Math.floor(nx) + ox;
+            const cy0 = Math.floor(ny) + oy;
+            const wx = ((cx0 % gridN) + gridN) % gridN;
+            const wy = ((cy0 % gridN) + gridN) % gridN;
+            const p = pts[wy * gridN + wx];
+            const dx = p.x + (cx0 - wx) - nx;
+            const dy = p.y + (cy0 - wy) - ny;
+            const dist =
+              biome === 'magma'
+                ? Math.hypot(dx * 1.15, dy * 0.88)
+                : Math.hypot(dx, dy) * 0.65 + Math.max(Math.abs(dx), Math.abs(dy)) * 0.42;
+            if (dist < d1) {
+              d2 = d1;
+              d1 = dist;
+              cellTone = p.tone;
+            } else if (dist < d2) {
+              d2 = dist;
+            }
           }
         }
+        edgeDist = d2 - d1;
       }
-
-      const edgeDist = d2 - d1;
       const grain = fbm((px / S) * 18, (py / S) * 18);
       const micro = fbm((px / S) * 44, (py / S) * 44);
       const groove = THREE.MathUtils.smoothstep(edgeDist, 0.025, 0.095);
@@ -357,11 +370,13 @@ export function getCarvedWallPBR(): { map: THREE.CanvasTexture; normalMap: THREE
  */
 export function createAnimatedLavaShaderMaterial(isAbyss = false): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
     uniforms: {
       uTime: { value: 0 },
-      uColorHot: { value: new THREE.Color(isAbyss ? 0xe879f9 : 0xffe066) },
-      uColorMid: { value: new THREE.Color(isAbyss ? 0x7e22ce : 0xff5414) },
-      uColorCrust: { value: new THREE.Color(isAbyss ? 0x160a26 : 0x26100e) },
+      uColorHot: { value: new THREE.Color(isAbyss ? 0xe879f9 : 0xffcf48) },
+      uColorMid: { value: new THREE.Color(isAbyss ? 0x7e22ce : 0xe84810) },
+      uColorCrust: { value: new THREE.Color(isAbyss ? 0x11071f : 0x1b0b09) },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -402,17 +417,25 @@ export function createAnimatedLavaShaderMaterial(isAbyss = false): THREE.ShaderM
       }
 
       void main() {
-        vec2 uv = vUv * 4.2;
-        float n1 = fbm(uv + vec2(uTime * 0.22, -uTime * 0.14));
-        float n2 = fbm(uv * 1.6 - vec2(uTime * 0.18, uTime * 0.25) + n1 * 1.4);
-        float magma = smoothstep(0.28, 0.78, n2);
-        vec3 col = mix(uColorCrust, uColorMid, smoothstep(0.18, 0.56, magma));
-        col = mix(col, uColorHot, smoothstep(0.58, 0.92, magma));
-        // Recessed dark basalt border so lava sits inside stone pit instead of glowing like a flat carpet
-        float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-        float rimFade = smoothstep(0.0, 0.16, edge);
-        col = mix(uColorCrust * 0.65, col, rimFade);
-        gl_FragColor = vec4(col * 0.9, 1.0);
+        vec2 centered = (vUv - 0.5) * 2.0;
+        float rad = length(centered);
+        float rimNoise = (fbm(vUv * 6.8) - 0.5) * 0.44;
+        float d = rad + rimNoise;
+        // Organic jagged volcanic fissure mask: blends seamlessly into stone floor (ZERO rectangular frame!)
+        float outerAlpha = smoothstep(1.02, 0.68, d);
+        if (outerAlpha <= 0.01) discard;
+
+        float coreMask = smoothstep(0.84, 0.48, d);
+        vec2 uv = vUv * 4.0;
+        float n1 = fbm(uv + vec2(uTime * 0.2, -uTime * 0.13));
+        float n2 = fbm(uv * 1.6 - vec2(uTime * 0.16, uTime * 0.22) + n1 * 1.35);
+        float magma = smoothstep(0.3, 0.8, n2);
+        vec3 molten = mix(uColorCrust, uColorMid, smoothstep(0.18, 0.56, magma));
+        molten = mix(molten, uColorHot, smoothstep(0.6, 0.94, magma));
+        // Charred stone border smoothly transitioning into dungeon flagstones
+        vec3 charred = uColorCrust * 0.45;
+        vec3 finalCol = mix(charred, molten * 0.92, coreMask);
+        gl_FragColor = vec4(finalCol, outerAlpha * 0.96);
       }
     `,
   });
@@ -788,10 +811,10 @@ export function getContactShadowTexture(): THREE.CanvasTexture {
   if (cachedShadowTex) return cachedShadowTex;
   const S = 128;
   const [c, ctx] = makeCanvas(S);
-  const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-  g.addColorStop(0, 'rgba(2, 5, 12, 0.82)');
-  g.addColorStop(0.55, 'rgba(2, 5, 12, 0.42)');
-  g.addColorStop(1, 'rgba(2, 5, 12, 0)');
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  g.addColorStop(0, 'rgba(1, 3, 10, 0.95)');
+  g.addColorStop(0.48, 'rgba(2, 5, 14, 0.62)');
+  g.addColorStop(1, 'rgba(2, 5, 14, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
   cachedShadowTex = new THREE.CanvasTexture(c);

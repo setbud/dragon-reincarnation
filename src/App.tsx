@@ -1,41 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronLeft,
   ChevronRight,
-  Crown,
+  Crosshair,
   Flame,
-  History,
   Lock,
   Pause,
   Play,
   RotateCcw,
   Shield,
-  Sparkles,
-  Swords,
   Volume2,
   VolumeX,
   X,
   Zap,
 } from 'lucide-react';
 import {
+  ActiveRunCheckpoint,
   ARENA_MILESTONES,
+  clearActiveRunCheckpoint,
   D20_EVENTS,
   D20EventDef,
   GODDESS_BLESSINGS,
+  loadActiveRunCheckpoint,
   loadSaveData,
+  MASTERY_FALLBACK_CARDS,
   persistSaveData,
   RUN_UPGRADE_CARDS,
   RunUpgradeCard,
+  saveActiveRunCheckpoint,
   SaveData,
   VESSEL_ORDER,
   VESSELS,
   VesselId,
 } from './data/vessels';
 import { sfx } from './engine/audio';
-import { GameWorld3D, HudSnapshot, RunEndSummary } from './engine/GameWorld3D';
+import { GameWorld3D, HudSnapshot, RunEndSummary, ShopOffer } from './engine/GameWorld3D';
 import { VesselTurntable3D } from './engine/meshes3d';
 import {
   D20DieSvg,
+  GameIconId,
   GameIconImg,
   getRelicIconForCard,
   VesselBadgeSvg,
@@ -83,12 +87,60 @@ const INITIAL_HUD: HudSnapshot = {
   critPct: 25,
   roomCurse: null,
   synergies: [],
+  focusedName: null,
+  shopOffers: [],
   boss: null,
   bannerText: null,
   bannerTone: 'info',
   portalReady: false,
   undyingAvailable: false,
 };
+
+function cryptoRollD20(): number {
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return (buf[0] % 20) + 1;
+  }
+  return 1 + Math.floor(Math.random() * 20);
+}
+
+const SHOP_ICON_MAP: Record<ShopOffer['id'], GameIconId> = {
+  reroll: 'ring',
+  potion: 'potion',
+  aegis: 'crown',
+  whetstone: 'blades',
+  soul_seal: 'lightning',
+};
+
+function getD20OutcomeCopy(eventId: string, won: boolean): string {
+  if (won) {
+    switch (eventId) {
+      case 'blood_dragon_altar':
+        return 'Efek: Mendapat Segel Pembantai Naga (+32% ATK & perlambat peluru Boss) + 15 Soul Shard!';
+      case 'chained_royal_chest':
+        return 'Efek: Mengantongi +120 Gold, +18 Soul Shard & Relik Proyektil Kembar (100% ATK)!';
+      case 'obsidian_anvil':
+        return 'Efek: Senjata ditempa +24% ATK permanen di run ini & Relik Riposte Kilat!';
+      case 'dragon_gambler_shrine':
+        return 'Efek: Mengantongi +110 Gold, +14 Soul Shard & Relik Sepatu Kilat Hampa!';
+      default:
+        return 'Efek: Max HP +55, Ultimate langsung 100% & Relik Rune Penembus!';
+    }
+  }
+  switch (eventId) {
+    case 'blood_dragon_altar':
+      return 'Efek Kutukan: Kehilangan 20% HP saat ini.';
+    case 'chained_royal_chest':
+      return 'Efek Jebakan: Kehilangan 20% HP saat ini, namun tetap mengantongi +40 Gold.';
+    case 'obsidian_anvil':
+      return 'Efek Percikan Bara: Kehilangan 18% HP saat ini, namun mendapat +35 Perisai Baja.';
+    case 'dragon_gambler_shrine':
+      return 'Efek Taruhan Meleset: Kehilangan 20% HP saat ini, namun mengantongi +45 Gold hiburan.';
+    default:
+      return 'Efek Racun Eter: Kehilangan 18% HP saat ini, namun Ultimate terisi penuh 100%.';
+  }
+}
 
 function formatRunClock(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -161,6 +213,9 @@ const NativeModal: React.FC<{
 
 export const App: React.FC = () => {
   const [save, setSave] = useState<SaveData>(() => loadSaveData());
+  const [savedRun, setSavedRun] = useState<ActiveRunCheckpoint | null>(() =>
+    loadActiveRunCheckpoint()
+  );
   const [inMatch, setInMatch] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [modal, setModal] = useState<ModalKind>(null);
@@ -196,13 +251,31 @@ export const App: React.FC = () => {
   const engineRef = useRef<GameWorld3D | null>(null);
   const turntableBoxRef = useRef<HTMLDivElement | null>(null);
   const turntableRef = useRef<VesselTurntable3D | null>(null);
+  const homeTurntableBoxRef = useRef<HTMLDivElement | null>(null);
+  const homeTurntableRef = useRef<VesselTurntable3D | null>(null);
+  const lastD20IdRef = useRef<string>('');
 
   const pickDistinctUpgrades = (engine: GameWorld3D | null) => {
     const owned = engine?.getAcquiredCards() ?? [];
-    const available = RUN_UPGRADE_CARDS.filter((c) => !owned.includes(c.id));
-    const pool = available.length >= 3 ? available : [...RUN_UPGRADE_CARDS];
-    const shuffled = [...pool].sort(() => Math.random() - 0.5);
-    setUpgradeChoices(shuffled.slice(0, 3));
+    const available = [...RUN_UPGRADE_CARDS]
+      .filter((c) => !owned.includes(c.id))
+      .sort(() => Math.random() - 0.5);
+    const picked: RunUpgradeCard[] = available.slice(0, 3);
+    if (picked.length < 3) {
+      const fallbacks = [...MASTERY_FALLBACK_CARDS].sort(() => Math.random() - 0.5);
+      for (const fb of fallbacks) {
+        if (picked.length >= 3) break;
+        picked.push(fb);
+      }
+    }
+    setUpgradeChoices(picked);
+  };
+
+  const persistEngineCheckpoint = (engine: GameWorld3D | null, nextF?: number, nextR?: number) => {
+    if (!engine) return;
+    const cp = engine.exportCheckpoint(nextF, nextR);
+    saveActiveRunCheckpoint(cp);
+    setSavedRun(cp);
   };
 
   // Sync audio & save
@@ -247,9 +320,28 @@ export const App: React.FC = () => {
       },
       onRoomCleared: ({ floor, room, wasBoss }) => {
         setShopToast(null);
+        // Bank incremental shards & best records on every room clear so Endless progress is NEVER lost!
+        const deltaShards = engine?.consumeUnbankedShards() ?? 0;
+        const nextFloor = room < 3 ? floor : floor + 1;
+        const nextRoom = room < 3 ? room + 1 : 1;
+        if (engine) {
+          const cp = engine.exportCheckpoint(nextFloor, nextRoom);
+          saveActiveRunCheckpoint(cp);
+          setSavedRun(cp);
+          setSave((prev) => ({
+            ...prev,
+            soulShards: prev.soulShards + deltaShards,
+            highScore: Math.max(prev.highScore, cp.score),
+            bestFloor: Math.max(prev.bestFloor, floor),
+          }));
+        }
+
         if (room === 2 && !wasBoss) {
-          // Trigger D20 Altar / Mimic Encounter before Boss Lair!
-          const ev = D20_EVENTS[(floor + room) % D20_EVENTS.length];
+          // Trigger non-repeating D20 Altar / Mimic Encounter before Boss Lair!
+          const pool = D20_EVENTS.filter((e) => e.id !== lastD20IdRef.current);
+          const idx = cryptoRollD20() % pool.length;
+          const ev = pool[idx] ?? D20_EVENTS[0];
+          lastD20IdRef.current = ev.id;
           setActiveD20(ev);
           setD20Value(null);
           setD20Rolling(false);
@@ -262,6 +354,13 @@ export const App: React.FC = () => {
       },
       onCampaignVictory: (summary) => {
         setVictorySummary(summary);
+        const deltaShards = engine?.consumeUnbankedShards() ?? 0;
+        if (engine) {
+          const cp = engine.exportCheckpoint(4, 1);
+          cp.endlessMode = true;
+          saveActiveRunCheckpoint(cp);
+          setSavedRun(cp);
+        }
         setSave((prev) => {
           const entry = {
             id: `${Date.now()}`,
@@ -282,7 +381,7 @@ export const App: React.FC = () => {
           return {
             ...prev,
             victories: (prev.victories || 0) + 1,
-            soulShards: prev.soulShards + summary.shardsEarned,
+            soulShards: prev.soulShards + deltaShards,
             highScore: Math.max(prev.highScore, summary.score),
             bestFloor: Math.max(prev.bestFloor, summary.floor),
             history: [entry, ...prev.history].slice(0, 15),
@@ -291,7 +390,10 @@ export const App: React.FC = () => {
         setModal('victory');
       },
       onPlayerDied: (summary) => {
+        clearActiveRunCheckpoint();
+        setSavedRun(null);
         setDeathSummary(summary);
+        const deltaShards = engine?.consumeUnbankedShards() ?? 0;
         setSave((prev) => {
           const diedVesselSkill = VESSELS[summary.vesselId].inheritedSkill.id;
           const nextInheritedList = prev.unlockedInheritedSkills.includes(diedVesselSkill)
@@ -317,7 +419,7 @@ export const App: React.FC = () => {
           return {
             ...prev,
             cycle: prev.cycle + 1,
-            soulShards: prev.soulShards + summary.shardsEarned,
+            soulShards: prev.soulShards + deltaShards,
             highScore: Math.max(prev.highScore, summary.score),
             bestFloor: Math.max(prev.bestFloor, summary.floor),
             unlockedInheritedSkills: nextInheritedList,
@@ -339,6 +441,32 @@ export const App: React.FC = () => {
       engineRef.current = null;
     };
   }, []);
+
+  // Mount/update Live 3D Active-Vessel Hero Stage on Home Screen (disposed during match/modals!)
+  useEffect(() => {
+    const showHomeHero = !inMatch && modal === null;
+    if (!showHomeHero) {
+      if (homeTurntableRef.current) {
+        homeTurntableRef.current.dispose();
+        homeTurntableRef.current = null;
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (!homeTurntableBoxRef.current) return;
+      try {
+        if (!homeTurntableRef.current) {
+          homeTurntableRef.current = new VesselTurntable3D(homeTurntableBoxRef.current);
+        }
+        homeTurntableRef.current.setVessel(save.selectedVessel, save.selectedInheritedSkill);
+      } catch (err) {
+        console.error('Home Hero 3D init error:', err);
+      }
+    }, 25);
+
+    return () => window.clearTimeout(timer);
+  }, [inMatch, modal, save.selectedVessel, save.selectedInheritedSkill]);
 
   // Mount/update 3D Vessel Turntable inside Altar modal
   useEffect(() => {
@@ -368,6 +496,8 @@ export const App: React.FC = () => {
 
   const startExpedition = (overrideSave?: SaveData) => {
     const active = overrideSave ?? save;
+    clearActiveRunCheckpoint();
+    setSavedRun(null);
     sfx.unlock();
     sfx.playLevelUp();
     setModal(null);
@@ -378,6 +508,30 @@ export const App: React.FC = () => {
       blessingId: active.activeBlessingId,
       permUpgrades: active.permUpgrades,
     });
+  };
+
+  const resumeSavedExpedition = () => {
+    if (!savedRun) return;
+    sfx.unlock();
+    sfx.playLevelUp();
+    setSave((prev) => ({
+      ...prev,
+      selectedVessel: savedRun.vesselId,
+      selectedInheritedSkill: savedRun.inheritedSkillId,
+      activeBlessingId: savedRun.blessingId,
+    }));
+    setModal(null);
+    setInMatch(true);
+    engineRef.current?.resumeFromCheckpoint(savedRun, save.permUpgrades);
+  };
+
+  const cycleEquippedVessel = (dir: -1 | 1) => {
+    const list = VESSEL_ORDER.filter((v) => save.unlockedVessels.includes(v));
+    if (list.length <= 1) return;
+    const idx = list.indexOf(save.selectedVessel);
+    const next = list[(idx + dir + list.length) % list.length];
+    sfx.playCoin();
+    setSave((prev) => ({ ...prev, selectedVessel: next }));
   };
 
   const toggleSound = () => {
@@ -396,7 +550,17 @@ export const App: React.FC = () => {
     engineRef.current?.setPaused(false);
   };
 
-  const quitToHome = () => {
+  const quitToHome = (clearCheckpoint = false) => {
+    if (clearCheckpoint) {
+      clearActiveRunCheckpoint();
+      setSavedRun(null);
+    } else if (engineRef.current) {
+      const deltaShards = engineRef.current.consumeUnbankedShards();
+      if (deltaShards > 0) {
+        setSave((prev) => ({ ...prev, soulShards: prev.soulShards + deltaShards }));
+      }
+      persistEngineCheckpoint(engineRef.current);
+    }
     // Clean abort: stops loop & clears projectiles so it is NEVER logged as a death!
     engineRef.current?.abortRun();
     setConfirmExit(false);
@@ -405,13 +569,18 @@ export const App: React.FC = () => {
   };
 
   const handleShopBuy = (
-    itemId: 'potion' | 'whetstone' | 'aegis' | 'shard_exchange' | 'reroll',
+    itemId: 'potion' | 'whetstone' | 'aegis' | 'soul_seal' | 'reroll',
     okLabel: string
   ) => {
     const ok = engineRef.current?.purchaseShopItem(itemId);
     if (!ok) return;
     if (itemId === 'reroll') {
       pickDistinctUpgrades(engineRef.current);
+    } else if (itemId === 'soul_seal' && engineRef.current) {
+      const deltaShards = engineRef.current.consumeUnbankedShards();
+      if (deltaShards > 0) {
+        setSave((prev) => ({ ...prev, soulShards: prev.soulShards + deltaShards }));
+      }
     }
     setShopToast(okLabel);
   };
@@ -444,10 +613,10 @@ export const App: React.FC = () => {
     let ticks = 0;
     const interval = window.setInterval(() => {
       ticks += 1;
-      setD20Value(1 + Math.floor(Math.random() * 20));
+      setD20Value(cryptoRollD20());
       if (ticks >= 9) {
         window.clearInterval(interval);
-        const raw = 1 + Math.floor(Math.random() * 20);
+        const raw = cryptoRollD20();
         const bonus = save.activeBlessingId === 'fate_dice' ? 4 : 1;
         const total = raw + bonus;
         const won = raw === 20 || (raw !== 1 && total >= activeD20.dc);
@@ -537,11 +706,15 @@ export const App: React.FC = () => {
           FULL-BLEED COMMERCIAL HOME DECK
           ===================================================== */}
       {!inMatch && (
-        <section className="hangar" aria-label="Layar Utama Dragon Reincarnation">
+        <section
+          className="hangar"
+          style={{ '--hero-tint': activeVesselDef.tint } as React.CSSProperties}
+          aria-label="Layar Utama Dragon Reincarnation"
+        >
           <img
             src="./assets/cover.jpg"
-            alt="Ksatria Dragonkin menghadapi Naga Purba di penjara bawah tanah"
-            className="poster-img"
+            alt="Gerbang penjara bawah tanah Naga Purba"
+            className="poster-img poster-backdrop"
           />
           <div className="cover-mist" />
           <div className="cinders" aria-hidden="true">
@@ -555,6 +728,17 @@ export const App: React.FC = () => {
                 }}
               />
             ))}
+          </div>
+
+          {/* Live 3D Active-Vessel Hero Stage (Always reflects your actual equipped monster!) */}
+          <div className="home-hero-stage" aria-label={`Model 3D Wadah Aktif: ${activeVesselDef.name}`}>
+            <div className="home-hero-aura" />
+            <div ref={homeTurntableBoxRef} className="home-hero-canvas-host" />
+            <div className="home-hero-caption">
+              <span className="hero-tier-chip">TIER {activeVesselDef.tier} · WADAH AKTIF</span>
+              <strong>{activeVesselDef.name.toUpperCase()}</strong>
+              <small>Geser model 3D untuk memutar</small>
+            </div>
           </div>
 
           {/* Top Bar: Profile + Quick Tools */}
@@ -617,7 +801,17 @@ export const App: React.FC = () => {
                 className="active-vessel-showcase"
                 style={{ '--v-tint': activeVesselDef.tint } as React.CSSProperties}
               >
-                <VesselBadgeSvg vesselId={save.selectedVessel} size={54} />
+                {save.unlockedVessels.length > 1 && (
+                  <button
+                    type="button"
+                    className="vessel-cycle-btn"
+                    onClick={() => cycleEquippedVessel(-1)}
+                    aria-label="Ganti ke wadah sebelumnya"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                )}
+                <VesselBadgeSvg vesselId={save.selectedVessel} size={50} />
                 <div className="avs-meta">
                   <small>{activeVesselDef.title}</small>
                   <strong>{activeVesselDef.name}</strong>
@@ -626,19 +820,50 @@ export const App: React.FC = () => {
                     <em>{activeInheritedDef.name}</em>
                   </span>
                 </div>
+                {save.unlockedVessels.length > 1 && (
+                  <button
+                    type="button"
+                    className="vessel-cycle-btn"
+                    onClick={() => cycleEquippedVessel(1)}
+                    aria-label="Ganti ke wadah berikutnya"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                )}
               </div>
+
+              {savedRun && (
+                <button
+                  type="button"
+                  className="btn-resume-run"
+                  onClick={resumeSavedExpedition}
+                >
+                  <GameIconImg icon="lightning" size={26} />
+                  <div className="resume-meta">
+                    <strong>
+                      LANJUTKAN EKSPEDISI ({savedRun.endlessMode ? 'ENDLESS ' : ''}L.{savedRun.floor}-
+                      {savedRun.room})
+                    </strong>
+                    <small>
+                      {VESSELS[savedRun.vesselId].name} · LV.{savedRun.runLevel} · Skor{' '}
+                      {savedRun.score.toLocaleString('id-ID')}
+                    </small>
+                  </div>
+                  <ChevronRight size={22} />
+                </button>
+              )}
 
               <div className="cta-deploy-wrap">
                 <div className="mission-ribbon">
-                  TARGET: TAKLUKKAN 3 LANTAI NAGA · SIKLUS #{save.cycle}
-                  {save.victories > 0 ? ` · ${save.victories}x MENANG` : ''}
+                  TARGET: 3 LANTAI NAGA · SIKLUS #{save.cycle}
+                  {save.victories > 0 ? ` · ${save.victories}x TAMAT` : ''}
                 </div>
                 <button
                   type="button"
                   className="btn-start-gold"
                   onClick={() => startExpedition()}
                 >
-                  <span>MULAI EKSPEDISI</span>
+                  <span>{savedRun ? 'MULAI SIKLUS BARU' : 'MULAI EKSPEDISI'}</span>
                   <ChevronRight size={26} strokeWidth={3} />
                 </button>
               </div>
@@ -653,27 +878,27 @@ export const App: React.FC = () => {
                     setModal('altar');
                   }}
                 >
-                  <Sparkles size={18} color="#44ddff" />
-                  <span>ALTAR & EVOLUSI</span>
+                  <GameIconImg icon="ring" size={22} />
+                  <span>ALTAR &amp; EVOLUSI</span>
                 </button>
                 <button
                   type="button"
                   className="tile-btn accent-amber"
                   onClick={() => setModal('chronicle')}
                 >
-                  <History size={18} color="#ffce38" />
-                  <span>KRONIK & REKOR</span>
+                  <GameIconImg icon="crown" size={22} />
+                  <span>KRONIK &amp; REKOR</span>
                 </button>
               </div>
 
               <div className="control-hint-line">
-                Geser layar / WASD bergerak · ELAK (Space) untuk Parry · ESC Jeda
+                Geser / WASD gerak · Ketuk musuh / R untuk Fokus · Space Parry · ESC Jeda
               </div>
 
               <div className="leaderboard-card">
                 <div className="lb-header">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Crown size={15} color="#ffce38" /> REKOR & TARGET ARENA
+                    <GameIconImg icon="crown" size={18} /> REKOR &amp; TARGET ARENA
                   </span>
                   <span className="lb-tag">TERBAIK L.{save.bestFloor}</span>
                 </div>
@@ -874,6 +1099,12 @@ export const App: React.FC = () => {
 
           {/* Bottom-Left Compact Tactical Thumb Buttons */}
           <div className="hud-rig">
+            {hud.focusedName && (
+              <div className="focus-lock-chip">
+                <Crosshair size={11} />
+                <span>TARGET: {hud.focusedName}</span>
+              </div>
+            )}
             {hud.synergies.length > 0 && (
               <div className="synergy-chips">
                 {hud.synergies.map((syn) => (
@@ -909,6 +1140,22 @@ export const App: React.FC = () => {
                 <GameIconImg icon="potion" size={24} />
                 <b>x{hud.potions}</b>
                 <small>RAMUAN</small>
+              </button>
+
+              <button
+                type="button"
+                className="tactical-slot-btn"
+                style={
+                  {
+                    '--slot-color': hud.focusedName ? '#ff3b5c' : '#ffce38',
+                  } as React.CSSProperties
+                }
+                onClick={() => engineRef.current?.cycleFocusTarget()}
+                aria-label="Kunci Target Prioritas (Tab / R atau Ketuk Musuh)"
+              >
+                <GameIconImg icon="blades" size={24} />
+                <b>{hud.focusedName ? 'KUNCI' : 'FOKUS'}</b>
+                <small>TARGET</small>
               </button>
             </div>
           </div>
@@ -1174,25 +1421,41 @@ export const App: React.FC = () => {
               {
                 key: 'hpLv' as const,
                 title: 'Inti Vitalitas Abadi',
-                desc: '+22 Max HP permanen di setiap reinkarnasi.',
+                icon: 'crown' as GameIconId,
+                formatProgress: (lv: number) =>
+                  lv >= 8
+                    ? `MAKS: +${lv * 22} Max HP permanen di setiap reinkarnasi.`
+                    : `Saat ini: +${lv * 22} Max HP → Lv.${lv + 1}: +${(lv + 1) * 22} Max HP permanen.`,
                 baseCost: 18,
               },
               {
                 key: 'atkLv' as const,
                 title: 'Taring Pemutus Sisik',
-                desc: '+10% Attack Damage dasar untuk semua wadah.',
+                icon: 'blades' as GameIconId,
+                formatProgress: (lv: number) =>
+                  lv >= 8
+                    ? `MAKS: +${lv * 10}% Attack Damage dasar untuk semua wadah.`
+                    : `Saat ini: +${lv * 10}% ATK → Lv.${lv + 1}: +${(lv + 1) * 10}% Attack Damage dasar.`,
                 baseCost: 22,
               },
               {
                 key: 'shardLv' as const,
                 title: 'Resonansi Kristal Jiwa',
-                desc: '+15% perolehan Soul Shard dari semua monster & Boss Naga.',
+                icon: 'lightning' as GameIconId,
+                formatProgress: (lv: number) =>
+                  lv >= 8
+                    ? `MAKS: +${lv * 15}% perolehan Soul Shard dari semua monster & Boss.`
+                    : `Saat ini: +${lv * 15}% Shard → Lv.${lv + 1}: +${(lv + 1) * 15}% perolehan Soul Shard.`,
                 baseCost: 20,
               },
               {
                 key: 'potionLv' as const,
                 title: 'Kantung Ramuan Darah',
-                desc: '+1 botol Ramuan Merah ekstra setiap memulai ekspedisi.',
+                icon: 'potion' as GameIconId,
+                formatProgress: (lv: number) =>
+                  lv >= 8
+                    ? `MAKS: +${lv} botol Ramuan Merah ekstra setiap memulai ekspedisi.`
+                    : `Saat ini: +${lv} botol → Lv.${lv + 1}: +${lv + 1} botol Ramuan Merah awal.`,
                 baseCost: 30,
               },
             ].map((up) => {
@@ -1200,11 +1463,16 @@ export const App: React.FC = () => {
               const cost = up.baseCost + lv * 16;
               return (
                 <div key={up.key} className="option-row-card">
-                  <div>
-                    <strong style={{ display: 'block', fontSize: '0.94rem' }}>
-                      {up.title} <span style={{ color: '#44ddff' }}>Lv.{lv}</span>
-                    </strong>
-                    <small style={{ color: '#b7d2eb', fontSize: '0.78rem' }}>{up.desc}</small>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                    <GameIconImg icon={up.icon} size={36} />
+                    <div>
+                      <strong style={{ display: 'block', fontSize: '0.94rem' }}>
+                        {up.title} <span style={{ color: '#44ddff' }}>Lv.{lv}/8</span>
+                      </strong>
+                      <small style={{ color: '#cde4f7', fontSize: '0.78rem' }}>
+                        {up.formatProgress(lv)}
+                      </small>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1245,104 +1513,104 @@ export const App: React.FC = () => {
           MODAL 2: 3-CARD ROGUELITE RELIC PICKER + PEDAGANG EMAS
           ===================================================== */}
       <NativeModal open={modal === 'upgrade3'} preventDismiss>
-        <div className="modal-header">
-          <div>
-            <small>
-              RUANGAN BERSIH · LV.{hud.level} · EMAS TERSEDIA {hud.gold}G
-            </small>
-            <h2>PILIH 1 PUSAKA &amp; BELANJA EMAS</h2>
-          </div>
-          <button
-            type="button"
-            className="btn-action-secondary"
-            disabled={hud.gold < 30}
-            onClick={() => handleShopBuy('reroll', '3 Kartu Relik diacak ulang!')}
-          >
-            ACAK ULANG (30G)
-          </button>
-        </div>
-
-        <div className="choices-grid">
-          {upgradeChoices.map((card) => {
-            const owned = engineRef.current?.getAcquiredCards() ?? [];
-            const synergyUnlock = getSynergyPartnerHint(card.id, owned);
-            return (
-              <button
-                key={card.id}
-                type="button"
-                className={`choice-card ${card.rarity}`}
-                onClick={() => {
-                  setModal(null);
-                  engineRef.current?.applyUpgradeCard(card.id);
-                }}
-              >
+        {(() => {
+          const offers =
+            hud.shopOffers.length > 0
+              ? hud.shopOffers
+              : engineRef.current?.getShopOffers() ?? [];
+          const rerollOffer = offers.find((o) => o.id === 'reroll');
+          const itemOffers = offers.filter((o) => o.id !== 'reroll');
+          return (
+            <>
+              <div className="modal-header compact-modal-head">
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
-                    <GameIconImg icon={getRelicIconForCard(card.id)} size={50} />
-                    <div>
-                      <span className="choice-cat">{card.category}</span>
-                      <h3 style={{ margin: '2px 0 0' }}>{card.name}</h3>
-                    </div>
-                  </div>
-                  {synergyUnlock && (
-                    <div className="synergy-unlock-badge">
-                      <Zap size={12} /> MEMBUKA SINERGI: {synergyUnlock}
-                    </div>
-                  )}
-                  <p>{card.desc}</p>
+                  <small>
+                    RUANGAN BERSIH · LV.{hud.level} · EMAS TERSEDIA {hud.gold}G
+                  </small>
+                  <h2>PILIH 1 PUSAKA &amp; BELANJA EMAS</h2>
                 </div>
-                <span className="choice-pick-tag">SERAP RELIK &gt;&gt;</span>
-              </button>
-            );
-          })}
-        </div>
+                {rerollOffer && (
+                  <button
+                    type="button"
+                    className="btn-action-secondary"
+                    disabled={rerollOffer.soldOut || hud.gold < rerollOffer.cost}
+                    onClick={() => handleShopBuy('reroll', '3 Kartu Relik diacak ulang!')}
+                  >
+                    {rerollOffer.soldOut
+                      ? 'ACAK HABIS'
+                      : `ACAK (${rerollOffer.cost}G · ${rerollOffer.stockTag})`}
+                  </button>
+                )}
+              </div>
 
-        {/* Pedagang Dungeon: Spend Run Gold before picking a Relic! */}
-        <div className="merchant-strip">
-          <div className="merchant-head">
-            <strong>PEDAGANG BAWAH TANAH</strong>
-            <span className="loot-gold">Saldo Emas: {hud.gold}G</span>
-          </div>
-          {shopToast && <small className="shop-toast">{shopToast}</small>}
-          <div className="merchant-grid">
-            <button
-              type="button"
-              className="merchant-btn"
-              disabled={hud.gold < 40}
-              onClick={() => handleShopBuy('potion', '+1 Ramuan Merah dibeli!')}
-            >
-              <b>+1 Ramuan Merah</b>
-              <span>40G</span>
-            </button>
-            <button
-              type="button"
-              className="merchant-btn"
-              disabled={hud.gold < 50}
-              onClick={() => handleShopBuy('aegis', '+30 Max HP & +30 Perisai!')}
-            >
-              <b>+30 HP &amp; Perisai</b>
-              <span>50G</span>
-            </button>
-            <button
-              type="button"
-              className="merchant-btn"
-              disabled={hud.gold < 55}
-              onClick={() => handleShopBuy('whetstone', '+12% ATK permanen di run ini!')}
-            >
-              <b>Asah Bilah (+12% ATK)</b>
-              <span>55G</span>
-            </button>
-            <button
-              type="button"
-              className="merchant-btn"
-              disabled={hud.gold < 85}
-              onClick={() => handleShopBuy('shard_exchange', '+8 Soul Shard dikantongi!')}
-            >
-              <b>Tukar +8 Soul Shard</b>
-              <span>85G</span>
-            </button>
-          </div>
-        </div>
+              <div className="choices-grid">
+                {upgradeChoices.map((card) => {
+                  const owned = engineRef.current?.getAcquiredCards() ?? [];
+                  const synergyUnlock = getSynergyPartnerHint(card.id, owned);
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      className={`choice-card ${card.rarity}`}
+                      onClick={() => {
+                        setModal(null);
+                        engineRef.current?.applyUpgradeCard(card.id);
+                        persistEngineCheckpoint(engineRef.current);
+                      }}
+                    >
+                      <div>
+                        <div className="choice-card-top">
+                          <GameIconImg icon={getRelicIconForCard(card.id)} size={42} />
+                          <div>
+                            <span className="choice-cat">{card.category}</span>
+                            <h3>{card.name}</h3>
+                          </div>
+                        </div>
+                        {synergyUnlock && (
+                          <div className="synergy-unlock-badge">
+                            <Zap size={12} /> MEMBUKA SINERGI: {synergyUnlock}
+                          </div>
+                        )}
+                        <p>{card.desc}</p>
+                      </div>
+                      <span className="choice-pick-tag">SERAP RELIK &gt;&gt;</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Pedagang Dungeon: Limited Stock per Room + Escalating Run Costs! */}
+              <div className="merchant-strip">
+                <div className="merchant-head">
+                  <strong>PEDAGANG BAWAH TANAH (STOK TERBATAS)</strong>
+                  <span className="loot-gold">Saldo Emas: {hud.gold}G</span>
+                </div>
+                {shopToast && <small className="shop-toast">{shopToast}</small>}
+                <div className="merchant-grid">
+                  {itemOffers.map((offer) => (
+                    <button
+                      key={offer.id}
+                      type="button"
+                      className={`merchant-btn ${offer.soldOut ? 'sold-out' : ''}`}
+                      disabled={offer.soldOut || hud.gold < offer.cost}
+                      onClick={() => handleShopBuy(offer.id, `${offer.label} berhasil dibeli!`)}
+                    >
+                      <div className="merchant-btn-top">
+                        <GameIconImg icon={SHOP_ICON_MAP[offer.id]} size={24} />
+                        <em className="merchant-stock-tag">{offer.stockTag}</em>
+                      </div>
+                      <b>{offer.label}</b>
+                      <div className="merchant-btn-foot">
+                        <small>{offer.subLabel}</small>
+                        <span>{offer.soldOut ? 'HABIS' : `${offer.cost}G`}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          );
+        })()}
       </NativeModal>
 
       {/* =====================================================
@@ -1382,17 +1650,7 @@ export const App: React.FC = () => {
                     : `GAGAL! (${d20ResultMsg.raw} + ${d20ResultMsg.bonus} = ${d20ResultMsg.total} vs DC ${activeD20.dc})`}
               </strong>
               <p style={{ margin: '0 0 8px', fontSize: '0.8rem', color: '#e6f4ff' }}>
-                {d20ResultMsg.won
-                  ? activeD20.id === 'blood_dragon_altar'
-                    ? 'Efek: Mendapat Segel Naga (+32% ATK) & +15 Soul Shard!'
-                    : activeD20.id === 'chained_royal_chest'
-                      ? 'Efek: Mendapat +120 Gold, +18 Shard & Proyektil Kembar!'
-                      : 'Efek: Max HP +55, Ultimate 100% & Rune Penembus!'
-                  : activeD20.id === 'blood_dragon_altar'
-                    ? 'Efek Kutukan: Kehilangan 20% HP saat ini.'
-                    : activeD20.id === 'chained_royal_chest'
-                      ? 'Efek Jebakan: Kehilangan 20% HP saat ini, namun tetap mengantongi +40 Gold.'
-                      : 'Efek Racun Eter: Kehilangan 18% HP saat ini, namun Ultimate terisi 100%.'}
+                {getD20OutcomeCopy(activeD20.id, d20ResultMsg.won)}
               </p>
               <button
                 type="button"
@@ -1404,6 +1662,13 @@ export const App: React.FC = () => {
                     won ? 'roll_win' : 'roll_fail',
                     activeD20.id
                   );
+                  if (engineRef.current) {
+                    const deltaShards = engineRef.current.consumeUnbankedShards();
+                    if (deltaShards > 0) {
+                      setSave((prev) => ({ ...prev, soulShards: prev.soulShards + deltaShards }));
+                    }
+                    persistEngineCheckpoint(engineRef.current);
+                  }
                 }}
               >
                 MASUKI SARANG BOSS NAGA &gt;&gt;
@@ -1419,6 +1684,13 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setModal(null);
                   engineRef.current?.applyD20Outcome('safe', activeD20.id);
+                  if (engineRef.current) {
+                    const deltaShards = engineRef.current.consumeUnbankedShards();
+                    if (deltaShards > 0) {
+                      setSave((prev) => ({ ...prev, soulShards: prev.soulShards + deltaShards }));
+                    }
+                    persistEngineCheckpoint(engineRef.current);
+                  }
                 }}
               >
                 <strong style={{ color: '#44ddff' }}>{activeD20.safeLabel}</strong>
@@ -1486,7 +1758,11 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-action-secondary" onClick={quitToHome}>
+              <button
+                type="button"
+                className="btn-action-secondary"
+                onClick={() => quitToHome(true)}
+              >
                 KLAIM KEMENANGAN &amp; KE MARKAS
               </button>
               <button
@@ -1495,6 +1771,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setModal(null);
                   engineRef.current?.continueEndless();
+                  persistEngineCheckpoint(engineRef.current);
                 }}
               >
                 LANJUT MODE TANPA BATAS (L.4+) &gt;&gt;
@@ -1555,7 +1832,11 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-action-secondary" onClick={quitToHome}>
+              <button
+                type="button"
+                className="btn-action-secondary"
+                onClick={() => quitToHome(true)}
+              >
                 MENU UTAMA
               </button>
               <button
@@ -1628,10 +1909,10 @@ export const App: React.FC = () => {
         {confirmExit ? (
           <div className="exit-confirm-box">
             <p>
-              <b>Keluar ke Markas?</b> Progress lantai run ini akan dibatalkan (<b>TIDAK</b>{' '}
-              dihitung sebagai kematian di Kronik).
+              <b>Simpan &amp; Kembali ke Markas?</b> Progress ekspedisi ini akan <b>disimpan otomatis</b>{' '}
+              agar bisa dilanjutkan kapan saja (tidak dihitung sebagai kematian).
             </p>
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn-action-secondary"
@@ -1639,8 +1920,19 @@ export const App: React.FC = () => {
               >
                 BATAL
               </button>
-              <button type="button" className="btn-action-danger" onClick={quitToHome}>
-                YA, KELUAR KE MARKAS
+              <button
+                type="button"
+                className="btn-action-danger"
+                onClick={() => quitToHome(true)}
+              >
+                AKHIRI RUN
+              </button>
+              <button
+                type="button"
+                className="btn-action-primary"
+                onClick={() => quitToHome(false)}
+              >
+                SIMPAN &amp; KE MARKAS
               </button>
             </div>
           </div>
@@ -1651,7 +1943,7 @@ export const App: React.FC = () => {
               className="btn-action-secondary"
               onClick={() => setConfirmExit(true)}
             >
-              KEMBALI KE MARKAS
+              SIMPAN / KE MARKAS
             </button>
             <button
               type="button"
@@ -1690,10 +1982,11 @@ export const App: React.FC = () => {
 
         <div className="list-stack">
           <div className="skill-callout-box">
-            <strong>Kontrol Mobile & Desktop + ELAK SEMPURNA (PARRY!)</strong>
-            Geser layar untuk bergerak (Joystick Virtual) atau <b>WASD</b> di PC; karakter menembak
-            otomatis. Tekan <b>ELAK / PARRY (Space)</b> tepat saat proyektil musuh mendekat untuk
-            memicu <b>Bullet-Time</b> dan memantulkan peluru balik sebagai <b>Petir 3,5× CRIT</b>!
+            <strong>Kontrol, Kunci Target Prioritas &amp; ELAK SEMPURNA (PARRY!)</strong>
+            Geser layar / <b>WASD</b> untuk bergerak. <b>Ketuk langsung musuh</b> (atau tombol{' '}
+            <b>FOKUS / Tab / R</b>) untuk mengunci target prioritas (+15% DMG). Tekan{' '}
+            <b>ELAK / PARRY (Space)</b> saat serangan mendekat untuk memicu <b>Bullet-Time</b>,
+            memecahkan <b>Segel Perisai Boss</b> seketika, dan meretakkan zirah musuh (<b>+50% DMG</b>)!
           </div>
           <div className="skill-callout-box" style={{ borderLeftColor: '#ffce38' }}>
             <strong style={{ color: '#ffce38' }}>

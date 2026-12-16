@@ -66,19 +66,29 @@ export const GameIconImg: React.FC<{
 export function getRelicIconForCard(cardId: string): GameIconId {
   switch (cardId) {
     case 'chain_arc':
+    case 'thunder_orb':
+    case 'parry_riposte':
       return 'lightning';
     case 'wall_breaker':
+    case 'glacial_core':
       return 'hammer';
     case 'twin_fang':
     case 'piercing_rune':
     case 'dragon_slayer':
+    case 'hunter_mark':
+    case 'mastery_atk':
       return 'blades';
     case 'oil_igniter':
     case 'meteor_crown':
     case 'greed_crown':
+    case 'berserk_heart':
+    case 'mastery_fortune':
       return 'crown';
     case 'phantom_boots':
       return 'dash';
+    case 'venom_nova':
+    case 'mastery_vitality':
+      return 'potion';
     case 'crimson_fang':
     case 'mana_harvester':
     case 'aegis_ward':

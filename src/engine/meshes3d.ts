@@ -201,7 +201,7 @@ function makeBillowingCapeMesh(
 
 function addContactShadow(group: THREE.Group, radius = 0.9): void {
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(radius * 2.25, radius * 2.25),
+    new THREE.PlaneGeometry(radius * 2.55, radius * 2.55),
     new THREE.MeshBasicMaterial({
       map: getContactShadowTexture(),
       transparent: true,
@@ -209,7 +209,7 @@ function addContactShadow(group: THREE.Group, radius = 0.9): void {
     })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.02;
+  shadow.position.y = 0.016;
   group.add(shadow);
 }
 
@@ -1363,53 +1363,56 @@ export class VesselTurntable3D {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private rootGroup: THREE.Group;
+  private ringMat: THREE.MeshBasicMaterial;
+  private rimLight: THREE.PointLight;
+  private resizeObs?: ResizeObserver;
   private rafId = 0;
   private dragging = false;
   private lastX = 0;
-  private targetRotY = 0.35;
+  private targetRotY = 0.28;
   private clock = new THREE.Clock();
 
   constructor(private container: HTMLElement) {
     this.scene = new THREE.Scene();
-    const w = Math.max(200, container.clientWidth);
-    const h = Math.max(150, container.clientHeight);
+    const w = Math.max(160, container.clientWidth);
+    const h = Math.max(130, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 50);
-    this.camera.position.set(0, 2.35, 5.25);
-    this.camera.lookAt(0, 1.1, 0);
+    this.camera = new THREE.PerspectiveCamera(34, w / h, 0.1, 50);
+    this.camera.position.set(0, 2.25, 5.15);
+    this.camera.lookAt(0, 1.06, 0);
 
     this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.toneMappingExposure = 1.22;
     this.scene.environment = createDungeonEnvironmentMap(this.renderer);
 
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
 
-    const hemi = new THREE.HemisphereLight(0xb8e2ff, 0x162438, 1.65);
+    const hemi = new THREE.HemisphereLight(0xb8e2ff, 0x162438, 1.7);
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight(0xfff1c9, 2.35);
+    const dir = new THREE.DirectionalLight(0xfff1c9, 2.45);
     dir.position.set(3.5, 6.5, 4.5);
     dir.castShadow = true;
     this.scene.add(dir);
 
-    const rim = new THREE.PointLight(0x38e2f6, 3.2, 12);
-    rim.position.set(-2.8, 2.6, -2.4);
-    this.scene.add(rim);
+    this.rimLight = new THREE.PointLight(0x38e2f6, 3.4, 12);
+    this.rimLight.position.set(-2.8, 2.6, -2.4);
+    this.scene.add(this.rimLight);
 
-    const warmRim = new THREE.PointLight(0xff9f1c, 2.4, 10);
+    const warmRim = new THREE.PointLight(0xff9f1c, 2.5, 10);
     warmRim.position.set(2.8, 1.8, -1.8);
     this.scene.add(warmRim);
 
     const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.25, 1.42, 0.24, 32),
-      stdMat(0x284060, {
-        metalness: 0.72,
-        roughness: 0.25,
+      new THREE.CylinderGeometry(1.22, 1.42, 0.24, 32),
+      stdMat(0x1f3450, {
+        metalness: 0.76,
+        roughness: 0.24,
         bumpMap: getArmorPlateBumpMap(),
       })
     );
@@ -1417,15 +1420,13 @@ export class VesselTurntable3D {
     pedestal.receiveShadow = true;
     this.scene.add(pedestal);
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.98, 1.15, 36),
-      new THREE.MeshBasicMaterial({
-        color: 0x44ddff,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.82,
-      })
-    );
+    this.ringMat = new THREE.MeshBasicMaterial({
+      color: 0x44ddff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.98, 1.16, 36), this.ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.01;
     this.scene.add(ring);
@@ -1441,6 +1442,11 @@ export class VesselTurntable3D {
     dom.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObs = new ResizeObserver(() => this.resize());
+      this.resizeObs.observe(container);
+    }
 
     this.animate();
   }
@@ -1467,14 +1473,17 @@ export class VesselTurntable3D {
     while (this.rootGroup.children.length > 0) {
       this.rootGroup.remove(this.rootGroup.children[0]);
     }
+    const tint = VESSELS[vesselId].tint;
+    this.ringMat.color.set(tint);
+    this.rimLight.color.set(tint);
     const mesh = buildVesselMesh(vesselId, inheritedSkillId);
     this.rootGroup.add(mesh);
   }
 
   public resize(): void {
     if (!this.container) return;
-    const w = Math.max(180, this.container.clientWidth);
-    const h = Math.max(140, this.container.clientHeight);
+    const w = Math.max(140, this.container.clientWidth);
+    const h = Math.max(120, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -1498,6 +1507,7 @@ export class VesselTurntable3D {
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
+    this.resizeObs?.disconnect();
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onDown);
     window.removeEventListener('pointermove', this.onMove);
