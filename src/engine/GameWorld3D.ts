@@ -1553,7 +1553,7 @@ export class GameWorld3D {
       isElite: true,
       bossPhase: 1,
       isAlly: false,
-      name: `WARDEN OBSIDIAN · PENJAGA LANTAI ${floor}`,
+      name: `WARDEN OBSIDIAN · L.${floor}`,
       x: safe.x,
       z: safe.z,
       kbVx: 0,

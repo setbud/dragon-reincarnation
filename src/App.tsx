@@ -703,42 +703,127 @@ export const App: React.FC = () => {
           ===================================================== */}
       {inMatch && (
         <div className={`hud-chrome ${hud.boss ? 'has-boss' : ''}`}>
-          {/* Top-Left Vitals, Live LV/XP & Combo */}
-          <div className="hud-status">
-            <div className="vitals-plate">
-              <VesselBadgeSvg vesselId={save.selectedVessel} size={34} />
-              <div className="vitals-bars">
-                <div className="vitals-Nums">
-                  <span>
-                    {hud.hp} / {hud.maxHp}
-                  </span>
-                  <em className="lv-pill">LV.{hud.level}</em>
-                </div>
-                <div className={`hp-segments ${hud.hp / Math.max(1, hud.maxHp) < 0.3 ? 'low' : ''}`}>
-                  {Array.from({ length: hpSegCount }, (_, idx) => (
-                    <i key={idx} className={idx < filledHpSegs ? 'on' : ''} />
-                  ))}
-                </div>
-                <div className="xp-strip" title={`XP ${hud.xp} / ${hud.xpToNext}`}>
-                  <i
-                    style={{
-                      width: `${Math.min(100, Math.round((hud.xp / Math.max(1, hud.xpToNext)) * 100))}%`,
-                    }}
-                  />
+          {/* Overlap-Proof Responsive CSS Grid Top Zone */}
+          <div className="hud-top-grid">
+            {/* Area 1: Top-Left Vitals & LV/XP */}
+            <div className="hud-area-vitals">
+              <div className="vitals-plate">
+                <VesselBadgeSvg vesselId={save.selectedVessel} size={34} />
+                <div className="vitals-bars">
+                  <div className="vitals-Nums">
+                    <span>
+                      {hud.hp} / {hud.maxHp}
+                    </span>
+                    <em className="lv-pill">LV.{hud.level}</em>
+                  </div>
+                  <div className={`hp-segments ${hud.hp / Math.max(1, hud.maxHp) < 0.3 ? 'low' : ''}`}>
+                    {Array.from({ length: hpSegCount }, (_, idx) => (
+                      <i key={idx} className={idx < filledHpSegs ? 'on' : ''} />
+                    ))}
+                  </div>
+                  <div className="xp-strip" title={`XP ${hud.xp} / ${hud.xpToNext}`}>
+                    <i
+                      style={{
+                        width: `${Math.min(100, Math.round((hud.xp / Math.max(1, hud.xpToNext)) * 100))}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
+
+              {(hud.shield > 0 || hud.undyingAvailable) && (
+                <div className="shield-strip">
+                  <Shield size={12} color="#44ddff" />
+                  <span>
+                    {hud.shield > 0 ? `Perisai ${hud.shield}` : ''}
+                    {hud.shield > 0 && hud.undyingAvailable ? ' · ' : ''}
+                    {hud.undyingAvailable ? 'Tekad Siap' : ''}
+                  </span>
+                </div>
+              )}
             </div>
 
-            <div className="shield-strip">
-              <Shield size={12} color="#44ddff" />
-              <span>
-                Perisai {hud.shield}
-                {hud.undyingAvailable ? ' · Tekad Siap' : ''}
-              </span>
+            {/* Area 2: Top-Right Loot, Sound, Pause */}
+            <div className="hud-area-right">
+              <div className="loot-pill">
+                <span className="loot-gold">{hud.gold}G</span>
+                <span className="loot-shard">+{hud.shardsEarned}S</span>
+              </div>
+              <button
+                type="button"
+                className="bezel-btn"
+                onClick={toggleSound}
+                aria-label={save.soundOn ? 'Matikan suara' : 'Nyalakan suara'}
+              >
+                {save.soundOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
+              </button>
+              <button
+                type="button"
+                className="bezel-btn"
+                onClick={openPause}
+                aria-label="Jeda permainan (ESC)"
+              >
+                <Pause size={18} />
+              </button>
             </div>
 
+            {/* Area 3: Top-Center Stack (Objective + Curse + Boss HP Bar in normal flex flow!) */}
+            <div className="hud-area-center">
+              <div className="hud-objective">
+                <div className="obj-row">
+                  <span className="obj-where">
+                    {hud.endlessMode
+                      ? `ENDLESS L.${hud.floor}-${hud.room}`
+                      : `LANTAI ${hud.floor}/3 · R.${hud.room}`}
+                  </span>
+                  <span className="obj-meta-inline">
+                    {formatRunClock(hud.runTimeSec)} · {hud.score.toLocaleString('id-ID')}
+                  </span>
+                  <span className="obj-progress-txt">
+                    {hud.portalReady
+                      ? 'PORTAL BUKA!'
+                      : `${hud.killsInRoom}/${hud.totalEnemiesInRoom}`}
+                  </span>
+                </div>
+                <div className="obj-track">
+                  <i style={{ width: `${hud.portalReady ? 100 : roomPct}%` }} />
+                </div>
+                {hud.roomCurse && (
+                  <div className="room-curse-strip">
+                    <Flame size={11} color="#ff7a5c" />
+                    <span>{hud.roomCurse}</span>
+                  </div>
+                )}
+              </div>
+
+              {hud.boss && (
+                <div className={`hud-boss ${hud.boss.telegraphing ? 'telegraph' : ''}`}>
+                  <div className="boss-head">
+                    <span className="boss-title-wrap">
+                      <GameIconImg icon="boss" size={20} />
+                      <span className="boss-name-txt">{hud.boss.name}</span>
+                      <em className={`boss-phase-tag p${hud.boss.phase}`}>
+                        FASE {hud.boss.phase}
+                      </em>
+                    </span>
+                    <span className="boss-hp-nums">
+                      {hud.boss.hp} / {hud.boss.maxHp}
+                    </span>
+                  </div>
+                  <div className="boss-bar-outer">
+                    <i
+                      style={{
+                        width: `${Math.round((hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Area 4: Combo Rank Callout (always flows cleanly below Vitals/Boss!) */}
             {hud.combo > 1 && (
-              <div className={`combo-callout ${hud.frenzyActive ? 'frenzy' : ''}`}>
+              <div className={`hud-area-combo combo-callout ${hud.frenzyActive ? 'frenzy' : ''}`}>
                 <div className="combo-top-row">
                   <em className={`rank-badge rank-${hud.comboRank.toLowerCase()}`}>
                     {hud.comboRank}
@@ -751,83 +836,6 @@ export const App: React.FC = () => {
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Top-Center Floor, Timer, Live Score & Objective */}
-          <div className="hud-objective">
-            <div className="obj-row">
-              <span className="obj-where">
-                {hud.endlessMode
-                  ? `ENDLESS L.${hud.floor}-${hud.room}`
-                  : `LANTAI ${hud.floor}/3 · R.${hud.room}`}
-              </span>
-              <span className="obj-meta-inline">
-                {formatRunClock(hud.runTimeSec)} · {hud.score.toLocaleString('id-ID')}
-              </span>
-              <span className="obj-progress-txt">
-                {hud.portalReady
-                  ? 'PORTAL BUKA!'
-                  : `${hud.killsInRoom}/${hud.totalEnemiesInRoom}`}
-              </span>
-            </div>
-            <div className="obj-track">
-              <i style={{ width: `${hud.portalReady ? 100 : roomPct}%` }} />
-            </div>
-            {hud.roomCurse && (
-              <div className="room-curse-strip">
-                <Flame size={11} color="#ff7a5c" />
-                <span>{hud.roomCurse}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Boss Dragon HP Bar */}
-          {hud.boss && (
-            <div className={`hud-boss ${hud.boss.telegraphing ? 'telegraph' : ''}`}>
-              <div className="boss-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <GameIconImg icon="boss" size={24} />
-                  {hud.boss.name}
-                  <em className={`boss-phase-tag p${hud.boss.phase}`}>
-                    FASE {hud.boss.phase}
-                  </em>
-                </span>
-                <span>
-                  {hud.boss.hp} / {hud.boss.maxHp}
-                </span>
-              </div>
-              <div className="boss-bar-outer">
-                <i
-                  style={{
-                    width: `${Math.round((hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100)}%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Top-Right Loot, Sound, Pause */}
-          <div className="hud-right-top">
-            <div className="loot-pill">
-              <span className="loot-gold">{hud.gold}G</span>
-              <span className="loot-shard">+{hud.shardsEarned}S</span>
-            </div>
-            <button
-              type="button"
-              className="bezel-btn"
-              onClick={toggleSound}
-              aria-label={save.soundOn ? 'Matikan suara' : 'Nyalakan suara'}
-            >
-              {save.soundOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
-            </button>
-            <button
-              type="button"
-              className="bezel-btn"
-              onClick={openPause}
-              aria-label="Jeda permainan (ESC)"
-            >
-              <Pause size={18} />
-            </button>
           </div>
 
           {/* Center Tactical Toast Banner / Onboarding Tip / Tappable Portal Entry Button */}
