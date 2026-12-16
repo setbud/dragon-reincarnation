@@ -18,10 +18,10 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  ARENA_MILESTONES,
   D20_EVENTS,
   D20EventDef,
   GODDESS_BLESSINGS,
-  HALL_OF_LEGENDS,
   loadSaveData,
   persistSaveData,
   RUN_UPGRADE_CARDS,
@@ -49,15 +49,21 @@ type ModalKind =
   | 'pause'
   | 'upgrade3'
   | 'd20'
+  | 'victory'
   | 'death_reincarnate'
   | 'rename';
 
 const INITIAL_HUD: HudSnapshot = {
-  hp: 120,
-  maxHp: 120,
+  hp: 155,
+  maxHp: 155,
   shield: 0,
   maxShield: 0,
-  ultCharge: 40,
+  level: 1,
+  xp: 0,
+  xpToNext: 55,
+  runTimeSec: 0,
+  endlessMode: false,
+  ultCharge: 45,
   dashCooldownPct: 1,
   potions: 2,
   floor: 1,
@@ -74,7 +80,7 @@ const INITIAL_HUD: HudSnapshot = {
   comboTimerPct: 0,
   atkPct: 100,
   spdPct: 100,
-  critPct: 20,
+  critPct: 25,
   roomCurse: null,
   synergies: [],
   boss: null,
@@ -83,6 +89,31 @@ const INITIAL_HUD: HudSnapshot = {
   portalReady: false,
   undyingAvailable: false,
 };
+
+function formatRunClock(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function getSynergyPartnerHint(cardId: string, owned: string[]): string | null {
+  if (cardId === 'chain_arc' && (owned.includes('oil_igniter') || owned.includes('meteor_crown'))) {
+    return 'BADAI PETIR MAGMA';
+  }
+  if ((cardId === 'oil_igniter' || cardId === 'meteor_crown') && owned.includes('chain_arc')) {
+    return 'BADAI PETIR MAGMA';
+  }
+  if ((cardId === 'wall_breaker' && owned.includes('twin_fang')) || (cardId === 'twin_fang' && owned.includes('wall_breaker'))) {
+    return 'GUNCANGAN GRAVITASI';
+  }
+  if ((cardId === 'crimson_fang' && owned.includes('piercing_rune')) || (cardId === 'piercing_rune' && owned.includes('crimson_fang'))) {
+    return 'PEMBURU DARAH ABADI';
+  }
+  if ((cardId === 'phantom_boots' && owned.includes('mana_harvester')) || (cardId === 'mana_harvester' && owned.includes('phantom_boots'))) {
+    return 'DEWA KILAT HAMPA';
+  }
+  return null;
+}
 
 /**
  * Native <dialog> wrapper following Modern Web Guidance best practices
@@ -150,8 +181,14 @@ export const App: React.FC = () => {
     bonus: number;
   } | null>(null);
 
-  // Death summary state
+  // Death & Victory & Pause state
   const [deathSummary, setDeathSummary] = useState<RunEndSummary | null>(null);
+  const [victorySummary, setVictorySummary] = useState<RunEndSummary | null>(null);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const [shopToast, setShopToast] = useState<string | null>(null);
+  const [onboardingStep, setOnboardingStep] = useState<number>(() =>
+    loadSaveData().onboardingDone ? 3 : 0
+  );
   const [nameDraft, setNameDraft] = useState(save.playerName);
 
   const worldCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -160,11 +197,34 @@ export const App: React.FC = () => {
   const turntableBoxRef = useRef<HTMLDivElement | null>(null);
   const turntableRef = useRef<VesselTurntable3D | null>(null);
 
+  const pickDistinctUpgrades = (engine: GameWorld3D | null) => {
+    const owned = engine?.getAcquiredCards() ?? [];
+    const available = RUN_UPGRADE_CARDS.filter((c) => !owned.includes(c.id));
+    const pool = available.length >= 3 ? available : [...RUN_UPGRADE_CARDS];
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    setUpgradeChoices(shuffled.slice(0, 3));
+  };
+
   // Sync audio & save
   useEffect(() => {
     sfx.enabled = save.soundOn;
     persistSaveData(save);
   }, [save]);
+
+  // Global Escape key to toggle Pause during active combat!
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape') return;
+      if (inMatch && modal === null) {
+        e.preventDefault();
+        engineRef.current?.setPaused(true);
+        setConfirmExit(false);
+        setModal('pause');
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [inMatch, modal]);
 
   // Initialize 3D Game World once
   useEffect(() => {
@@ -173,7 +233,20 @@ export const App: React.FC = () => {
     try {
       engine = new GameWorld3D(worldCanvasRef.current, inkCanvasRef.current, {
       onHudUpdate: (snap) => setHud(snap),
+      onPlayerAction: (act) => {
+        setOnboardingStep((prev) => {
+          if (prev >= 3) return prev;
+          if (prev === 0 && act === 'move') return 1;
+          if (prev === 1 && act === 'dash') return 2;
+          if (prev === 2 && act === 'ult') {
+            setSave((s) => (s.onboardingDone ? s : { ...s, onboardingDone: true }));
+            return 3;
+          }
+          return prev;
+        });
+      },
       onRoomCleared: ({ floor, room, wasBoss }) => {
+        setShopToast(null);
         if (room === 2 && !wasBoss) {
           // Trigger D20 Altar / Mimic Encounter before Boss Lair!
           const ev = D20_EVENTS[(floor + room) % D20_EVENTS.length];
@@ -183,11 +256,39 @@ export const App: React.FC = () => {
           setD20ResultMsg(null);
           setModal('d20');
         } else {
-          // Pick 3 distinct Roguelite Upgrade Cards
-          const shuffled = [...RUN_UPGRADE_CARDS].sort(() => Math.random() - 0.5);
-          setUpgradeChoices(shuffled.slice(0, 3));
+          pickDistinctUpgrades(engine);
           setModal('upgrade3');
         }
+      },
+      onCampaignVictory: (summary) => {
+        setVictorySummary(summary);
+        setSave((prev) => {
+          const entry = {
+            id: `${Date.now()}`,
+            cycle: prev.cycle,
+            vesselId: summary.vesselId,
+            inheritedSkillId: summary.inheritedSkillId,
+            floor: summary.floor,
+            score: summary.score,
+            kills: summary.kills,
+            shardsEarned: summary.shardsEarned,
+            cause: summary.cause,
+            victory: true,
+            timestamp: new Date().toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          };
+          return {
+            ...prev,
+            victories: (prev.victories || 0) + 1,
+            soulShards: prev.soulShards + summary.shardsEarned,
+            highScore: Math.max(prev.highScore, summary.score),
+            bestFloor: Math.max(prev.bestFloor, summary.floor),
+            history: [entry, ...prev.history].slice(0, 15),
+          };
+        });
+        setModal('victory');
       },
       onPlayerDied: (summary) => {
         setDeathSummary(summary);
@@ -285,18 +386,34 @@ export const App: React.FC = () => {
 
   const openPause = () => {
     engineRef.current?.setPaused(true);
+    setConfirmExit(false);
     setModal('pause');
   };
 
   const resumeMatch = () => {
+    setConfirmExit(false);
     setModal(null);
     engineRef.current?.setPaused(false);
   };
 
   const quitToHome = () => {
-    engineRef.current?.setPaused(true);
+    // Clean abort: stops loop & clears projectiles so it is NEVER logged as a death!
+    engineRef.current?.abortRun();
+    setConfirmExit(false);
     setModal(null);
     setInMatch(false);
+  };
+
+  const handleShopBuy = (
+    itemId: 'potion' | 'whetstone' | 'aegis' | 'shard_exchange' | 'reroll',
+    okLabel: string
+  ) => {
+    const ok = engineRef.current?.purchaseShopItem(itemId);
+    if (!ok) return;
+    if (itemId === 'reroll') {
+      pickDistinctUpgrades(engineRef.current);
+    }
+    setShopToast(okLabel);
   };
 
   const handleUnlockOrSelectVessel = (vid: VesselId) => {
@@ -356,21 +473,39 @@ export const App: React.FC = () => {
   }, [save.activeBlessingId]);
 
   const combinedLeaderboard = useMemo(() => {
-    const list = [...HALL_OF_LEGENDS];
-    if (save.highScore > 0) {
-      list.push({
-        rank: 0,
+    const rows: { name: string; vessel: string; floor: number; score: number; isPlayer: boolean }[] =
+      ARENA_MILESTONES.map((m) => ({ ...m, isPlayer: false }));
+
+    const playerTop = save.history
+      .filter((h) => h.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+
+    if (playerTop.length > 0) {
+      playerTop.forEach((h) => {
+        rows.push({
+          name: `${save.playerName} (S#${h.cycle})`,
+          vessel: VESSELS[h.vesselId].name,
+          floor: h.floor,
+          score: h.score,
+          isPlayer: true,
+        });
+      });
+    } else if (save.highScore > 0) {
+      rows.push({
         name: `${save.playerName} (Kamu)`,
         vessel: VESSELS[save.selectedVessel].name,
         floor: save.bestFloor,
         score: save.highScore,
+        isPlayer: true,
       });
     }
-    return list
+
+    return rows
       .sort((a, b) => b.score - a.score)
       .slice(0, 6)
       .map((item, i) => ({ ...item, rank: i + 1 }));
-  }, [save.highScore, save.playerName, save.bestFloor, save.selectedVessel]);
+  }, [save.highScore, save.playerName, save.bestFloor, save.selectedVessel, save.history]);
 
   const cinders = useMemo(
     () =>
@@ -478,19 +613,25 @@ export const App: React.FC = () => {
                 </h1>
               </div>
 
-              <div className="loadout-pill">
-                <span>
-                  Wadah: <b>{activeVesselDef.name}</b>
-                </span>
-                <span>·</span>
-                <span>
-                  Warisan: <em>{activeInheritedDef.name}</em>
-                </span>
+              <div
+                className="active-vessel-showcase"
+                style={{ '--v-tint': activeVesselDef.tint } as React.CSSProperties}
+              >
+                <VesselBadgeSvg vesselId={save.selectedVessel} size={54} />
+                <div className="avs-meta">
+                  <small>{activeVesselDef.title}</small>
+                  <strong>{activeVesselDef.name}</strong>
+                  <span>
+                    Ult: <b>{activeVesselDef.activeSkill.name}</b> · Warisan:{' '}
+                    <em>{activeInheritedDef.name}</em>
+                  </span>
+                </div>
               </div>
 
               <div className="cta-deploy-wrap">
                 <div className="mission-ribbon">
-                  7 NAGA PURBA · SIKLUS KE-{save.cycle}
+                  TARGET: TAKLUKKAN 3 LANTAI NAGA · SIKLUS #{save.cycle}
+                  {save.victories > 0 ? ` · ${save.victories}x MENANG` : ''}
                 </div>
                 <button
                   type="button"
@@ -526,19 +667,19 @@ export const App: React.FC = () => {
               </div>
 
               <div className="control-hint-line">
-                Geser layar (Joystick Virtual) atau WASD bergerak · Serang otomatis
+                Geser layar / WASD bergerak · ELAK (Space) untuk Parry · ESC Jeda
               </div>
 
               <div className="leaderboard-card">
                 <div className="lb-header">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Crown size={15} color="#ffce38" /> PAPAN LEGENDA REINKARNASI
+                    <Crown size={15} color="#ffce38" /> REKOR & TARGET ARENA
                   </span>
                   <span className="lb-tag">TERBAIK L.{save.bestFloor}</span>
                 </div>
                 <div className="lb-grid">
                   {combinedLeaderboard.map((row) => (
-                    <div key={row.rank} className="lb-row">
+                    <div key={`${row.rank}-${row.name}`} className={`lb-row ${row.isPlayer ? 'is-me' : ''}`}>
                       <span
                         className={`lb-rank ${
                           row.rank === 1 ? 'r1' : row.rank === 2 ? 'r2' : row.rank === 3 ? 'r3' : ''
@@ -558,34 +699,41 @@ export const App: React.FC = () => {
       )}
 
       {/* =====================================================
-          IN-GAME 3D COMBAT CHROME HUD (MOBILE THUMB-OPTIMIZED)
+          IN-GAME 3D COMBAT CHROME HUD (COMPACT & HIGH-SIGNAL)
           ===================================================== */}
       {inMatch && (
         <div className={`hud-chrome ${hud.boss ? 'has-boss' : ''}`}>
-          {/* Top-Left Vitals & Combo */}
+          {/* Top-Left Vitals, Live LV/XP & Combo */}
           <div className="hud-status">
             <div className="vitals-plate">
-              <VesselBadgeSvg vesselId={save.selectedVessel} size={36} />
+              <VesselBadgeSvg vesselId={save.selectedVessel} size={34} />
               <div className="vitals-bars">
                 <div className="vitals-Nums">
                   <span>
                     {hud.hp} / {hud.maxHp}
                   </span>
-                  <small>{activeVesselDef.name}</small>
+                  <em className="lv-pill">LV.{hud.level}</em>
                 </div>
                 <div className={`hp-segments ${hud.hp / Math.max(1, hud.maxHp) < 0.3 ? 'low' : ''}`}>
                   {Array.from({ length: hpSegCount }, (_, idx) => (
                     <i key={idx} className={idx < filledHpSegs ? 'on' : ''} />
                   ))}
                 </div>
+                <div className="xp-strip" title={`XP ${hud.xp} / ${hud.xpToNext}`}>
+                  <i
+                    style={{
+                      width: `${Math.min(100, Math.round((hud.xp / Math.max(1, hud.xpToNext)) * 100))}%`,
+                    }}
+                  />
+                </div>
               </div>
             </div>
 
             <div className="shield-strip">
-              <Shield size={13} color="#44ddff" />
+              <Shield size={12} color="#44ddff" />
               <span>
                 Perisai {hud.shield}
-                {hud.undyingAvailable ? ' · Tekad Abadi Siap' : ''}
+                {hud.undyingAvailable ? ' · Tekad Siap' : ''}
               </span>
             </div>
 
@@ -596,7 +744,7 @@ export const App: React.FC = () => {
                     {hud.comboRank}
                   </em>
                   <strong>{hud.combo}x</strong>
-                  <span>{hud.frenzyActive ? 'MODE AMUK!' : 'KOMBO'}</span>
+                  <span>{hud.frenzyActive ? 'AMUK!' : 'KOMBO'}</span>
                 </div>
                 <div className="combo-bar">
                   <i style={{ width: `${Math.round(hud.comboTimerPct * 100)}%` }} />
@@ -605,16 +753,21 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* Top-Center Floor & Objective */}
+          {/* Top-Center Floor, Timer, Live Score & Objective */}
           <div className="hud-objective">
             <div className="obj-row">
               <span className="obj-where">
-                LANTAI {hud.floor}-{hud.room}
+                {hud.endlessMode
+                  ? `ENDLESS L.${hud.floor}-${hud.room}`
+                  : `LANTAI ${hud.floor}/3 · R.${hud.room}`}
+              </span>
+              <span className="obj-meta-inline">
+                {formatRunClock(hud.runTimeSec)} · {hud.score.toLocaleString('id-ID')}
               </span>
               <span className="obj-progress-txt">
                 {hud.portalReady
-                  ? 'MASUK PORTAL UTARA >>'
-                  : `MUSUH ${hud.killsInRoom}/${hud.totalEnemiesInRoom}`}
+                  ? 'PORTAL BUKA!'
+                  : `${hud.killsInRoom}/${hud.totalEnemiesInRoom}`}
               </span>
             </div>
             <div className="obj-track">
@@ -622,7 +775,7 @@ export const App: React.FC = () => {
             </div>
             {hud.roomCurse && (
               <div className="room-curse-strip">
-                <Flame size={12} color="#ff7a5c" />
+                <Flame size={11} color="#ff7a5c" />
                 <span>{hud.roomCurse}</span>
               </div>
             )}
@@ -632,8 +785,8 @@ export const App: React.FC = () => {
           {hud.boss && (
             <div className={`hud-boss ${hud.boss.telegraphing ? 'telegraph' : ''}`}>
               <div className="boss-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                  <GameIconImg icon="boss" size={26} />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <GameIconImg icon="boss" size={24} />
                   {hud.boss.name}
                   <em className={`boss-phase-tag p${hud.boss.phase}`}>
                     FASE {hud.boss.phase}
@@ -657,7 +810,7 @@ export const App: React.FC = () => {
           <div className="hud-right-top">
             <div className="loot-pill">
               <span className="loot-gold">{hud.gold}G</span>
-              <span className="loot-shard">+{hud.shardsEarned} Shard</span>
+              <span className="loot-shard">+{hud.shardsEarned}S</span>
             </div>
             <button
               type="button"
@@ -671,52 +824,59 @@ export const App: React.FC = () => {
               type="button"
               className="bezel-btn"
               onClick={openPause}
-              aria-label="Jeda permainan"
+              aria-label="Jeda permainan (ESC)"
             >
               <Pause size={18} />
             </button>
           </div>
 
-          {/* Center Tactical Toast Banner / Tappable Portal Entry Button */}
+          {/* Center Tactical Toast Banner / Onboarding Tip / Tappable Portal Entry Button */}
           {hud.portalReady ? (
             <button
               type="button"
               className="hud-banner perfect portal-cta-btn"
               onClick={() => engineRef.current?.enterPortalIfReady()}
             >
-              RUANGAN BERSIH · KETUK ATAU MASUKI PORTAL &gt;&gt;
+              MASUKI PORTAL UTARA &gt;&gt;
             </button>
+          ) : onboardingStep < 3 && hud.bannerTone === 'info' ? (
+            <div className="onboarding-pill">
+              <span>
+                {onboardingStep === 0
+                  ? 'TIP 1/3: Geser layar / WASD bergerak (serang otomatis)'
+                  : onboardingStep === 1
+                    ? 'TIP 2/3: Tekan ELAK / Space saat peluru mendekat untuk PARRY!'
+                    : 'TIP 3/3: Saat Ultimate 100%, tekan tombol kanan bawah / Q!'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnboardingStep(3);
+                  setSave((s) => ({ ...s, onboardingDone: true }));
+                }}
+              >
+                Lewati
+              </button>
+            </div>
           ) : (
             hud.bannerText && (
               <div className={`hud-banner ${hud.bannerTone}`}>{hud.bannerText}</div>
             )
           )}
 
-          {/* Bottom-Left Tactical Thumb Buttons (Dash/Parry & Crimson Potion) */}
+          {/* Bottom-Left Compact Tactical Thumb Buttons */}
           <div className="hud-rig">
             {hud.synergies.length > 0 && (
               <div className="synergy-chips">
                 {hud.synergies.map((syn) => (
                   <span key={syn}>
-                    <Zap size={11} />
+                    <Zap size={10} />
                     {syn}
                   </span>
                 ))}
               </div>
             )}
-            <div className="stat-chips">
-              <span>ATK {hud.atkPct}%</span>
-              <span>SPD {hud.spdPct}%</span>
-              <span>CRIT {hud.critPct}%</span>
-            </div>
             <div className="rig-row">
-              <div className="vessel-card-hud">
-                <div>
-                  <strong>{activeVesselDef.attackName}</strong>
-                  <small>Warisan: {activeInheritedDef.name}</small>
-                </div>
-              </div>
-
               <button
                 type="button"
                 className="tactical-slot-btn"
@@ -725,7 +885,7 @@ export const App: React.FC = () => {
                 onClick={() => engineRef.current?.triggerDash()}
                 aria-label="Elak Cepat dan Parry Pantul Peluru"
               >
-                <GameIconImg icon="dash" size={28} />
+                <GameIconImg icon="dash" size={24} />
                 <b>{hud.dashCooldownPct >= 1 ? 'ELAK' : `${Math.round(hud.dashCooldownPct * 100)}%`}</b>
                 <small>PARRY</small>
               </button>
@@ -738,7 +898,7 @@ export const App: React.FC = () => {
                 onClick={() => engineRef.current?.useCrimsonPotion()}
                 aria-label="Minum Ramuan Penyembuh"
               >
-                <GameIconImg icon="potion" size={28} />
+                <GameIconImg icon="potion" size={24} />
                 <b>x{hud.potions}</b>
                 <small>RAMUAN</small>
               </button>
@@ -754,7 +914,7 @@ export const App: React.FC = () => {
             aria-label={`Aktifkan Skill Ras: ${activeVesselDef.activeSkill.name}`}
           >
             <div className="hud-ult-inner">
-              <GameIconImg icon="ult" size={36} rounded={false} />
+              <GameIconImg icon="ult" size={32} rounded={false} />
               <span className="hud-ult-pct">
                 {hud.ultCharge >= 100 ? 'SIAP!' : `${hud.ultCharge}%`}
               </span>
@@ -1074,39 +1234,106 @@ export const App: React.FC = () => {
       </NativeModal>
 
       {/* =====================================================
-          MODAL 2: 3-CARD ROGUELITE RELIC UPGRADE PICKER
+          MODAL 2: 3-CARD ROGUELITE RELIC PICKER + PEDAGANG EMAS
           ===================================================== */}
       <NativeModal open={modal === 'upgrade3'} preventDismiss>
         <div className="modal-header">
           <div>
-            <small>RUANGAN BERSIH · BERKAH PENJARA NAGA</small>
-            <h2>PILIH 1 PUSAKA KEKUATAN</h2>
+            <small>
+              RUANGAN BERSIH · LV.{hud.level} · EMAS TERSEDIA {hud.gold}G
+            </small>
+            <h2>PILIH 1 PUSAKA &amp; BELANJA EMAS</h2>
           </div>
+          <button
+            type="button"
+            className="btn-action-secondary"
+            disabled={hud.gold < 30}
+            onClick={() => handleShopBuy('reroll', '3 Kartu Relik diacak ulang!')}
+          >
+            ACAK ULANG (30G)
+          </button>
         </div>
+
         <div className="choices-grid">
-          {upgradeChoices.map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              className={`choice-card ${card.rarity}`}
-              onClick={() => {
-                setModal(null);
-                engineRef.current?.applyUpgradeCard(card.id);
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
-                  <GameIconImg icon={getRelicIconForCard(card.id)} size={54} />
-                  <div>
-                    <span className="choice-cat">{card.category}</span>
-                    <h3 style={{ margin: '2px 0 0' }}>{card.name}</h3>
+          {upgradeChoices.map((card) => {
+            const owned = engineRef.current?.getAcquiredCards() ?? [];
+            const synergyUnlock = getSynergyPartnerHint(card.id, owned);
+            return (
+              <button
+                key={card.id}
+                type="button"
+                className={`choice-card ${card.rarity}`}
+                onClick={() => {
+                  setModal(null);
+                  engineRef.current?.applyUpgradeCard(card.id);
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                    <GameIconImg icon={getRelicIconForCard(card.id)} size={50} />
+                    <div>
+                      <span className="choice-cat">{card.category}</span>
+                      <h3 style={{ margin: '2px 0 0' }}>{card.name}</h3>
+                    </div>
                   </div>
+                  {synergyUnlock && (
+                    <div className="synergy-unlock-badge">
+                      <Zap size={12} /> MEMBUKA SINERGI: {synergyUnlock}
+                    </div>
+                  )}
+                  <p>{card.desc}</p>
                 </div>
-                <p>{card.desc}</p>
-              </div>
-              <span className="choice-pick-tag">SERAP RELIK &gt;&gt;</span>
+                <span className="choice-pick-tag">SERAP RELIK &gt;&gt;</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Pedagang Dungeon: Spend Run Gold before picking a Relic! */}
+        <div className="merchant-strip">
+          <div className="merchant-head">
+            <strong>PEDAGANG BAWAH TANAH</strong>
+            <span className="loot-gold">Saldo Emas: {hud.gold}G</span>
+          </div>
+          {shopToast && <small className="shop-toast">{shopToast}</small>}
+          <div className="merchant-grid">
+            <button
+              type="button"
+              className="merchant-btn"
+              disabled={hud.gold < 40}
+              onClick={() => handleShopBuy('potion', '+1 Ramuan Merah dibeli!')}
+            >
+              <b>+1 Ramuan Merah</b>
+              <span>40G</span>
             </button>
-          ))}
+            <button
+              type="button"
+              className="merchant-btn"
+              disabled={hud.gold < 50}
+              onClick={() => handleShopBuy('aegis', '+30 Max HP & +30 Perisai!')}
+            >
+              <b>+30 HP &amp; Perisai</b>
+              <span>50G</span>
+            </button>
+            <button
+              type="button"
+              className="merchant-btn"
+              disabled={hud.gold < 55}
+              onClick={() => handleShopBuy('whetstone', '+12% ATK permanen di run ini!')}
+            >
+              <b>Asah Bilah (+12% ATK)</b>
+              <span>55G</span>
+            </button>
+            <button
+              type="button"
+              className="merchant-btn"
+              disabled={hud.gold < 85}
+              onClick={() => handleShopBuy('shard_exchange', '+8 Soul Shard dikantongi!')}
+            >
+              <b>Tukar +8 Soul Shard</b>
+              <span>85G</span>
+            </button>
+          </div>
         </div>
       </NativeModal>
 
@@ -1139,17 +1366,29 @@ export const App: React.FC = () => {
                 border: `1.5px solid ${d20ResultMsg.won ? '#4ade80' : '#ff6b6b'}`,
               }}
             >
-              <strong style={{ display: 'block', fontSize: '1.05rem', marginBottom: 4 }}>
+              <strong style={{ display: 'block', fontSize: '1.02rem', marginBottom: 4 }}>
                 {d20ResultMsg.raw === 20
                   ? 'CRITICAL NAT 20! TAKDIR SEMPURNA!'
                   : d20ResultMsg.won
                     ? `SUKSES! (${d20ResultMsg.raw} + ${d20ResultMsg.bonus} = ${d20ResultMsg.total} vs DC ${activeD20.dc})`
                     : `GAGAL! (${d20ResultMsg.raw} + ${d20ResultMsg.bonus} = ${d20ResultMsg.total} vs DC ${activeD20.dc})`}
               </strong>
+              <p style={{ margin: '0 0 8px', fontSize: '0.8rem', color: '#e6f4ff' }}>
+                {d20ResultMsg.won
+                  ? activeD20.id === 'blood_dragon_altar'
+                    ? 'Efek: Mendapat Segel Naga (+32% ATK) & +15 Soul Shard!'
+                    : activeD20.id === 'chained_royal_chest'
+                      ? 'Efek: Mendapat +120 Gold, +18 Shard & Proyektil Kembar!'
+                      : 'Efek: Max HP +55, Ultimate 100% & Rune Penembus!'
+                  : activeD20.id === 'blood_dragon_altar'
+                    ? 'Efek Kutukan: Kehilangan 20% HP saat ini.'
+                    : activeD20.id === 'chained_royal_chest'
+                      ? 'Efek Jebakan: Kehilangan 20% HP saat ini, namun tetap mengantongi +40 Gold.'
+                      : 'Efek Racun Eter: Kehilangan 18% HP saat ini, namun Ultimate terisi 100%.'}
+              </p>
               <button
                 type="button"
                 className="btn-action-primary"
-                style={{ marginTop: 8 }}
                 onClick={() => {
                   const won = d20ResultMsg.won;
                   setModal(null);
@@ -1198,6 +1437,66 @@ export const App: React.FC = () => {
       </NativeModal>
 
       {/* =====================================================
+          MODAL 3B: CAMPAIGN VICTORY (FLOOR 3 DRAGON CONQUERED!)
+          ===================================================== */}
+      <NativeModal open={modal === 'victory'} preventDismiss>
+        {victorySummary && (
+          <>
+            <div className="modal-header">
+              <div>
+                <small>KEMENANGAN EKSPEDISI · TAHTA NAGA DITAKLUKKAN!</small>
+                <h2>RAJA NAGA PURBA TUMBANG!</h2>
+              </div>
+            </div>
+
+            <div className="summary-stats-grid">
+              <div className="summary-stat-box">
+                <span>Waktu</span>
+                <b>{formatRunClock(victorySummary.runTimeSec)}</b>
+              </div>
+              <div className="summary-stat-box">
+                <span>Level · Kill</span>
+                <b>
+                  LV.{victorySummary.level} · {victorySummary.kills}
+                </b>
+              </div>
+              <div className="summary-stat-box">
+                <span>Skor Akhir</span>
+                <b>{victorySummary.score.toLocaleString('id-ID')}</b>
+              </div>
+              <div className="summary-stat-box" style={{ borderTopColor: '#ffce38' }}>
+                <span>Soul Shard</span>
+                <b style={{ color: '#ffce38' }}>+{victorySummary.shardsEarned}</b>
+              </div>
+            </div>
+
+            <div className="skill-callout-box" style={{ marginBottom: 14 }}>
+              <strong>Ekspedisi Berhasil Ditamatkan!</strong>
+              Kamu menaklukkan Lantai 1–3 dengan <b>{VESSELS[victorySummary.vesselId].name}</b>.
+              Kamu boleh mengklaim kemenangan sekarang, atau menguji batas build-mu di{' '}
+              <b>Mode Tanpa Batas (Lantai 4+)</b>!
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-action-secondary" onClick={quitToHome}>
+                KLAIM KEMENANGAN &amp; KE MARKAS
+              </button>
+              <button
+                type="button"
+                className="btn-action-primary"
+                onClick={() => {
+                  setModal(null);
+                  engineRef.current?.continueEndless();
+                }}
+              >
+                LANJUT MODE TANPA BATAS (L.4+) &gt;&gt;
+              </button>
+            </div>
+          </>
+        )}
+      </NativeModal>
+
+      {/* =====================================================
           MODAL 4: DEATH -> ALTAR REINKARNASI SUMMARY
           ===================================================== */}
       <NativeModal open={modal === 'death_reincarnate'} preventDismiss>
@@ -1212,14 +1511,14 @@ export const App: React.FC = () => {
 
             <p style={{ margin: '0 0 8px', fontSize: '0.84rem', color: '#ffb4c0' }}>
               Penyebab Gugur: <b>{deathSummary.cause}</b> (Lantai {deathSummary.floor}-
-              {deathSummary.room})
+              {deathSummary.room} · {formatRunClock(deathSummary.runTimeSec)})
             </p>
 
             <div className="summary-stats-grid">
               <div className="summary-stat-box">
-                <span>Lantai</span>
+                <span>Level · Lantai</span>
                 <b>
-                  {deathSummary.floor}-{deathSummary.room}
+                  LV.{deathSummary.level} · {deathSummary.floor}-{deathSummary.room}
                 </b>
               </div>
               <div className="summary-stat-box">
@@ -1238,10 +1537,13 @@ export const App: React.FC = () => {
 
             <div className="skill-callout-box" style={{ marginBottom: 12 }}>
               <strong>
-                Skill Warisan Terbuka: {VESSELS[deathSummary.vesselId].inheritedSkill.name}
+                {deathSummary.kills > 0
+                  ? `Total Tabungan: ${save.soulShards} Soul Shard`
+                  : 'Belum Ada Musuh yang Tumbang (0 Shard)'}
               </strong>
-              Total tabunganmu kini <b>{save.soulShards} Soul Shard</b>. Kamu bisa langsung
-              berevolusi ke Wadah Tier II/III di Altar atau terjun kembali!
+              {deathSummary.kills > 0
+                ? 'Kumpulkan Shard dari Elit, Mini-Boss, dan Boss Naga untuk membuka Wadah Tier II/III di Altar!'
+                : 'Tip: Geser menjauhi peluru lalu tekan ELAK / Space saat peluru mendekat untuk memicu PARRY pantulan petir!'}
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
@@ -1272,12 +1574,14 @@ export const App: React.FC = () => {
       </NativeModal>
 
       {/* =====================================================
-          MODAL 5: PAUSE MENU
+          MODAL 5: PAUSE MENU (WITH SAFE EXIT CONFIRMATION)
           ===================================================== */}
       <NativeModal open={modal === 'pause'} onClose={resumeMatch}>
         <div className="modal-header">
           <div>
-            <small>EKSPEDISI DIJEDA · LANTAI {hud.floor}-{hud.room}</small>
+            <small>
+              EKSPEDISI DIJEDA · LANTAI {hud.floor}-{hud.room} · {formatRunClock(hud.runTimeSec)}
+            </small>
             <h2>ISTIRAHAT SEJENAK</h2>
           </div>
           <button type="button" className="close-btn" onClick={resumeMatch} aria-label="Lanjutkan">
@@ -1285,28 +1589,76 @@ export const App: React.FC = () => {
           </button>
         </div>
 
+        <div className="summary-stats-grid" style={{ marginTop: 0 }}>
+          <div className="summary-stat-box">
+            <span>Level · XP</span>
+            <b>
+              LV.{hud.level} ({hud.xp}/{hud.xpToNext})
+            </b>
+          </div>
+          <div className="summary-stat-box">
+            <span>ATK · CRIT</span>
+            <b>
+              {hud.atkPct}% · {hud.critPct}%
+            </b>
+          </div>
+          <div className="summary-stat-box">
+            <span>Kecepatan</span>
+            <b>{hud.spdPct}%</b>
+          </div>
+          <div className="summary-stat-box">
+            <span>Skor</span>
+            <b>{hud.score.toLocaleString('id-ID')}</b>
+          </div>
+        </div>
+
         <div className="skill-callout-box" style={{ marginBottom: 14 }}>
           <strong>Wadah Aktif: {activeVesselDef.name}</strong>
           Skill Warisan: <b>{activeInheritedDef.name}</b> · Berkah: <b>{activeBlessingDef.name}</b>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
-          <button type="button" className="btn-action-secondary" onClick={quitToHome}>
-            KEMBALI KE MARKAS
-          </button>
-          <button
-            type="button"
-            className="btn-action-secondary"
-            onClick={() => startExpedition()}
-          >
-            <RotateCcw size={15} style={{ marginRight: 5, verticalAlign: '-2px' }} />
-            ULANGI SIKLUS
-          </button>
-          <button type="button" className="btn-action-primary" onClick={resumeMatch}>
-            <Play size={15} style={{ marginRight: 5, verticalAlign: '-2px' }} />
-            LANJUTKAN BERTARUNG
-          </button>
-        </div>
+        {confirmExit ? (
+          <div className="exit-confirm-box">
+            <p>
+              <b>Keluar ke Markas?</b> Progress lantai run ini akan dibatalkan (<b>TIDAK</b>{' '}
+              dihitung sebagai kematian di Kronik).
+            </p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn-action-secondary"
+                onClick={() => setConfirmExit(false)}
+              >
+                BATAL
+              </button>
+              <button type="button" className="btn-action-danger" onClick={quitToHome}>
+                YA, KELUAR KE MARKAS
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn-action-secondary"
+              onClick={() => setConfirmExit(true)}
+            >
+              KEMBALI KE MARKAS
+            </button>
+            <button
+              type="button"
+              className="btn-action-secondary"
+              onClick={() => startExpedition()}
+            >
+              <RotateCcw size={15} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+              ULANGI SIKLUS
+            </button>
+            <button type="button" className="btn-action-primary" onClick={resumeMatch}>
+              <Play size={15} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+              LANJUTKAN (ESC)
+            </button>
+          </div>
+        )}
       </NativeModal>
 
       {/* =====================================================

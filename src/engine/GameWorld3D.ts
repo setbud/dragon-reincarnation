@@ -39,6 +39,11 @@ export interface HudSnapshot {
   maxHp: number;
   shield: number;
   maxShield: number;
+  level: number;
+  xp: number;
+  xpToNext: number;
+  runTimeSec: number;
+  endlessMode: boolean;
   ultCharge: number; // 0..100
   dashCooldownPct: number; // 0..1
   potions: number;
@@ -75,6 +80,8 @@ export interface HudSnapshot {
 export interface RunEndSummary {
   floor: number;
   room: number;
+  level: number;
+  runTimeSec: number;
   score: number;
   kills: number;
   gold: number;
@@ -83,12 +90,15 @@ export interface RunEndSummary {
   inheritedSkillId: string | null;
   acquiredCards: string[];
   cause: string;
+  victory?: boolean;
 }
 
 export interface GameWorldCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onRoomCleared: (info: { floor: number; room: number; wasBoss: boolean }) => void;
+  onCampaignVictory: (summary: RunEndSummary) => void;
   onPlayerDied: (summary: RunEndSummary) => void;
+  onPlayerAction?: (action: 'move' | 'dash' | 'ult') => void;
 }
 
 interface Pillar {
@@ -174,7 +184,7 @@ interface SummonPortal {
 }
 
 interface LootOrb {
-  kind: 'gold' | 'shard' | 'heart';
+  kind: 'gold' | 'shard' | 'heart' | 'xp';
   value: number;
   x: number;
   y: number;
@@ -387,6 +397,12 @@ export class GameWorld3D {
   private gold = 0;
   private shardsEarned = 0;
   private score = 0;
+  private runLevel = 1;
+  private runXp = 0;
+  private xpToNext = 55;
+  private runElapsedSec = 0;
+  private shopAtkBonus = 0;
+  private endlessMode = false;
   private combo = 0;
   private comboTimer = 0;
   private lastDamageCause = 'Gugur di Penjara Naga Purba';
@@ -461,9 +477,9 @@ export class GameWorld3D {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.36,
-      0.32,
-      0.78
+      0.18,
+      0.24,
+      0.92
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -810,15 +826,23 @@ export class GameWorld3D {
       const g = new THREE.Group();
       g.position.set(bx, 0, bz);
       if (isChasm) {
-        const curb = new THREE.Mesh(new THREE.BoxGeometry(w + 0.42, 0.26, d + 0.42), wallMat);
-        curb.position.y = 0.08;
-        curb.receiveShadow = true;
+        // Recessed stone rim rails flush with floor (NEVER a floating raised lava carpet!)
+        const railH = 0.14;
+        const railT = 0.24;
+        const northRail = new THREE.Mesh(new THREE.BoxGeometry(w + railT * 2, railH, railT), wallMat);
+        northRail.position.set(0, railH * 0.5, -d * 0.5 - railT * 0.5);
+        const southRail = new THREE.Mesh(new THREE.BoxGeometry(w + railT * 2, railH, railT), wallMat);
+        southRail.position.set(0, railH * 0.5, d * 0.5 + railT * 0.5);
+        const westRail = new THREE.Mesh(new THREE.BoxGeometry(railT, railH, d), wallMat);
+        westRail.position.set(-w * 0.5 - railT * 0.5, railH * 0.5, 0);
+        const eastRail = new THREE.Mesh(new THREE.BoxGeometry(railT, railH, d), wallMat);
+        eastRail.position.set(w * 0.5 + railT * 0.5, railH * 0.5, 0);
         const lavaShader = createAnimatedLavaShaderMaterial(biome === 'temple');
         this.lavaShaderMats.push(lavaShader);
         const pit = new THREE.Mesh(new THREE.PlaneGeometry(w, d), lavaShader);
         pit.rotation.x = -Math.PI / 2;
-        pit.position.y = 0.22;
-        g.add(curb, pit);
+        pit.position.y = 0.035;
+        g.add(northRail, southRail, westRail, eastRail, pit);
       } else {
         const mainBlock = new THREE.Mesh(new THREE.BoxGeometry(w, 1.72, d), wallMat);
         mainBlock.position.y = 0.86;
@@ -988,7 +1012,7 @@ export class GameWorld3D {
       addBarrel(-6.8, 3.6);
       addBarrel(6.8, 3.6);
     } else if (layout === 'sunken_ring') {
-      addStoneDividerOrChasm(0, -0.6, 4.8, 5.0, true);
+      addStoneDividerOrChasm(0, -0.4, 2.8, 2.8, true);
       addPillar(-6.4, -5.2);
       addPillar(6.4, -5.2);
       addPillar(-6.4, 4.2);
@@ -1126,6 +1150,12 @@ export class GameWorld3D {
     this.gold = 0;
     this.shardsEarned = 0;
     this.score = 0;
+    this.runLevel = 1;
+    this.runXp = 0;
+    this.xpToNext = 55;
+    this.runElapsedSec = 0;
+    this.shopAtkBonus = 0;
+    this.endlessMode = false;
     this.combo = 0;
     this.comboTimer = 0;
     this.undyingAvailable = this.hasInherited('undying_will');
@@ -1133,6 +1163,85 @@ export class GameWorld3D {
 
     this.rebuildPlayerRig();
     this.enterRoom(1, 1);
+  }
+
+  public getAcquiredCards(): string[] {
+    return [...this.acquiredCards];
+  }
+
+  public abortRun(): void {
+    this.paused = true;
+    this.roomTransitionLocked = true;
+    this.clearRoomEntities();
+    this.floatTexts = [];
+    this.pointerActive = false;
+    this.keys.clear();
+  }
+
+  public continueEndless(): void {
+    this.endlessMode = true;
+    this.roomTransitionLocked = false;
+    this.undyingAvailable = this.hasInherited('undying_will');
+    this.healPlayer(Math.round(this.maxHp * 0.35));
+    this.paused = false;
+    this.enterRoom(this.floor + 1, 1);
+  }
+
+  public purchaseShopItem(
+    itemId: 'potion' | 'whetstone' | 'aegis' | 'shard_exchange' | 'reroll'
+  ): boolean {
+    const costs: Record<typeof itemId, number> = {
+      reroll: 30,
+      potion: 40,
+      aegis: 50,
+      whetstone: 55,
+      shard_exchange: 85,
+    };
+    const cost = costs[itemId];
+    if (this.gold < cost) return false;
+    this.gold -= cost;
+    sfx.playCoin();
+    if (itemId === 'potion') {
+      this.potions += 1;
+    } else if (itemId === 'whetstone') {
+      this.shopAtkBonus += 0.12;
+    } else if (itemId === 'aegis') {
+      this.maxHp += 30;
+      this.hp = Math.min(this.maxHp, this.hp + 30);
+      this.maxShield += 30;
+      this.shield += 30;
+    } else if (itemId === 'shard_exchange') {
+      this.shardsEarned += 8;
+    }
+    this.pushHudSnapshot();
+    return true;
+  }
+
+  private gainXp(amount: number): void {
+    if (amount <= 0) return;
+    this.runXp += amount;
+    let leveled = false;
+    while (this.runXp >= this.xpToNext) {
+      this.runXp -= this.xpToNext;
+      this.runLevel += 1;
+      this.xpToNext = Math.round(55 + (this.runLevel - 1) * 42);
+      this.maxHp += 10;
+      this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.14));
+      leveled = true;
+    }
+    if (leveled) {
+      sfx.playLevelUp();
+      this.spawnShockwave(this.playerX, this.playerZ, 4.6, '#44ddff');
+      this.addFloatingText(
+        this.playerX,
+        2.45,
+        this.playerZ,
+        `NAIK LEVEL! LV.${this.runLevel}`,
+        '#63f5ff',
+        1.32
+      );
+      this.showBanner(`NAIK LEVEL LV.${this.runLevel} · +8% ATK & +10 MAX HP!`, 'perfect', 2.2);
+    }
   }
 
   private rebuildPlayerRig(): void {
@@ -1194,7 +1303,7 @@ export class GameWorld3D {
     if (mode === 'safe') {
       if (eventId === 'blood_dragon_altar') {
         this.healPlayer(Math.round(this.maxHp * 0.35));
-        this.shardsEarned += 12;
+        this.shardsEarned += 6;
       } else if (eventId === 'chained_royal_chest') {
         this.gold += 65;
         this.potions += 1;
@@ -1206,22 +1315,26 @@ export class GameWorld3D {
     } else if (mode === 'roll_win') {
       sfx.playLevelUp();
       if (eventId === 'blood_dragon_altar') {
-        this.acquiredCards.push('dragon_slayer');
-        this.shardsEarned += 28;
+        if (!this.hasCard('dragon_slayer')) this.acquiredCards.push('dragon_slayer');
+        else this.shopAtkBonus += 0.25;
+        this.shardsEarned += 15;
       } else if (eventId === 'chained_royal_chest') {
-        this.gold += 140;
-        this.shardsEarned += 32;
-        this.acquiredCards.push('twin_fang');
+        this.gold += 120;
+        this.shardsEarned += 18;
+        if (!this.hasCard('twin_fang')) this.acquiredCards.push('twin_fang');
+        else this.shopAtkBonus += 0.2;
       } else {
-        this.maxHp += 60;
-        this.hp = Math.min(this.maxHp, this.hp + 60);
+        this.maxHp += 55;
+        this.hp = Math.min(this.maxHp, this.hp + 55);
         this.ultCharge = 100;
-        this.acquiredCards.push('piercing_rune');
+        if (!this.hasCard('piercing_rune')) this.acquiredCards.push('piercing_rune');
+        else this.shopAtkBonus += 0.2;
       }
       this.recomputeSynergies();
     } else {
       sfx.playHit(true);
-      this.hp = Math.max(12, Math.round(this.hp * 0.72));
+      const lossRatio = eventId === 'abyssal_fountain' ? 0.18 : 0.2;
+      this.hp = Math.max(15, Math.round(this.hp * (1 - lossRatio)));
       if (eventId === 'chained_royal_chest') this.gold += 40;
       else if (eventId === 'abyssal_fountain') this.ultCharge = 100;
     }
@@ -1294,31 +1407,35 @@ export class GameWorld3D {
 
     if (isBossRoom) {
       this.wavePending = 0;
-      this.totalEnemiesInRoom = 5; // 3-Phase Dragon Boss + 4 aggressive elite vanguard
+      const guardCount = floor === 1 ? 2 : 4;
+      this.totalEnemiesInRoom = 1 + guardCount;
       this.spawnDragonBoss(floor);
-      this.spawnEnemy('cultist', -6.8, -5.8, false, true);
-      this.spawnEnemy('bone_archer', 6.8, -5.8, false, true);
-      this.spawnEnemy('shadow_stalker', -4.2, -1.8, false, false);
-      this.spawnEnemy('orc_brute', 4.2, -1.8, false, false);
+      this.spawnEnemy('cultist', -6.4, -5.6, false, floor >= 2);
+      this.spawnEnemy('orc_brute', 6.4, -5.6, false, floor >= 2);
+      if (guardCount >= 4) {
+        this.spawnEnemy('bone_archer', -5.2, -1.8, false, true);
+        this.spawnEnemy('shadow_stalker', 5.2, -1.8, false, false);
+      }
       sfx.playDragonRoar();
-      this.showBanner(`BOSS NAGA LANTAI ${floor} · PARRY (ELAK) BALIKKAN BOLA API!`, 'warn', 3.6);
+      this.showBanner(`BOSS NAGA LANTAI ${floor} · ELAK/PARRY BALIKKAN BOLA API!`, 'warn', 3.4);
     } else if (room === 2) {
-      // Room 2 features an ARMORED MINI-BOSS + flanking ambush squad!
-      const wave1Count = 5 + floor;
-      const wave2Count = 5 + floor;
+      // Room 2 features an ARMORED MINI-BOSS + tactical squad!
+      const wave1Count = floor === 1 ? 3 : 4 + floor;
+      const wave2Count = floor === 1 ? 3 : 4 + floor;
       this.totalEnemiesInRoom = wave1Count + wave2Count + 1;
       this.wavePending = wave2Count;
       this.spawnMiniBoss(floor);
       this.spawnWaveBatch(wave1Count, false);
       sfx.playDragonRoar();
-      this.showBanner(`MINI-BOSS LANTAI ${floor}-2 · ${this.currentLayoutName}!`, 'warn', 3.2);
+      this.showBanner(`MINI-BOSS LANTAI ${floor}-2 · ${this.currentLayoutName}`, 'warn', 3.0);
     } else {
-      const wave1Count = 6 + floor;
-      const wave2Count = 5 + floor;
+      // Smooth readable opening on Floor 1-1 (6 enemies: 3 + 3), ramping cleanly per floor!
+      const wave1Count = floor === 1 ? 3 : 4 + floor;
+      const wave2Count = floor === 1 ? 3 : 4 + floor;
       this.totalEnemiesInRoom = wave1Count + wave2Count;
       this.wavePending = wave2Count;
       this.spawnWaveBatch(wave1Count, false);
-      this.showBanner(`LANTAI ${floor}-1 · ${this.currentLayoutName} · ${pickedCurse.label}`, 'info', 3.2);
+      this.showBanner(`LANTAI ${floor}-1 · ${this.currentLayoutName}`, 'info', 2.8);
     }
 
     this.pushHudSnapshot();
@@ -1360,23 +1477,35 @@ export class GameWorld3D {
     this.particles = [];
   }
 
+  private getTierHpMult(): number {
+    const t = VESSELS[this.vesselId].tier;
+    return t === 1 ? 1.0 : t === 2 ? 1.24 : 1.5;
+  }
+
+  private getTierAtkMult(): number {
+    const t = VESSELS[this.vesselId].tier;
+    return t === 1 ? 1.0 : t === 2 ? 1.15 : 1.34;
+  }
+
   private spawnWaveBatch(count: number, viaSummonPortals = true): void {
-    const kinds: EnemyKind[] = [
-      'orc_brute',
-      'bone_archer',
-      'cultist',
-      'shadow_stalker',
-      'magma_golem',
-    ];
+    // Progressive enemy archetype unlock across Floor 1-1 -> Floor 1-2 -> Floor 2+
+    const kinds: EnemyKind[] =
+      this.floor === 1 && this.room === 1
+        ? ['orc_brute', 'bone_archer', 'orc_brute']
+        : this.floor === 1
+          ? ['orc_brute', 'bone_archer', 'cultist', 'shadow_stalker']
+          : ['orc_brute', 'bone_archer', 'cultist', 'shadow_stalker', 'magma_golem'];
 
     for (let i = 0; i < count; i++) {
       const kind = kinds[(i + this.floor * 2 + this.room) % kinds.length];
-      // Multi-angle ambush flanking positions around the arena!
-      const ang = (i / count) * Math.PI * 1.75 - Math.PI * 0.87;
-      const rawX = THREE.MathUtils.clamp(Math.sin(ang) * (6.2 + (i % 3) * 1.4), -9.0, 9.0);
-      const rawZ = THREE.MathUtils.clamp(-8.8 + (i % 3) * 3.8, -10.2, 2.2);
+      const ang = (i / Math.max(1, count)) * Math.PI * 1.65 - Math.PI * 0.82;
+      const rawX = THREE.MathUtils.clamp(Math.sin(ang) * (5.6 + (i % 3) * 1.3), -8.8, 8.8);
+      const rawZ = THREE.MathUtils.clamp(-8.6 + (i % 3) * 3.4, -9.8, 1.4);
       const safe = this.resolveArenaAndPillars(rawX, rawZ, 0.9);
-      const isElite = i === 0 || i === 3 || (this.floor >= 2 && i === count - 1);
+      const isElite =
+        this.floor === 1 && this.room === 1
+          ? viaSummonPortals && i === 0
+          : i === 0 || (this.floor >= 2 && i === count - 1);
 
       if (viaSummonPortals) {
         this.spawnSummonPortal(safe.x, safe.z, kind, isElite);
@@ -1415,7 +1544,7 @@ export class GameWorld3D {
     mesh.add(bossRing);
     this.entitiesGroup.add(mesh);
 
-    const maxHp = Math.round(740 * (1 + (floor - 1) * 0.65));
+    const maxHp = Math.round(640 * (1 + (floor - 1) * 0.62) * this.getTierHpMult());
     this.enemies.push({
       id: this.nextEnemyId++,
       kind: 'magma_golem',
@@ -1432,9 +1561,9 @@ export class GameWorld3D {
       radius: 1.45,
       hp: maxHp,
       maxHp,
-      shieldHp: Math.round(maxHp * 0.2),
-      speed: 3.45,
-      atk: 38 + (floor - 1) * 10,
+      shieldHp: Math.round(maxHp * 0.16),
+      speed: 3.25 + (floor - 1) * 0.15,
+      atk: Math.round((24 + (floor - 1) * 9) * this.getTierAtkMult()),
       range: 2.5,
       flankSide: 1,
       attackCooldown: 1.1,
@@ -1483,17 +1612,17 @@ export class GameWorld3D {
     mesh.position.set(x, 0, z);
     this.entitiesGroup.add(mesh);
 
-    const frenzyMult = this.roomCurse === 'blood_frenzy' && !isAlly ? 1.3 : 1;
-    const scaleMult = (1 + (this.floor - 1) * 0.45) * (isElite ? 1.95 : 1);
+    const frenzyMult = this.roomCurse === 'blood_frenzy' && !isAlly ? 1.24 : 1;
+    const scaleMult = (1 + (this.floor - 1) * 0.42) * (isElite ? 1.65 : 1) * (isAlly ? 1 : this.getTierHpMult());
     const statsByKind: Record<
       EnemyKind,
       { name: string; hp: number; spd: number; atk: number; range: number; r: number }
     > = {
-      orc_brute: { name: 'Orc Berserker', hp: 145, spd: 4.55, atk: 32, range: 1.95, r: 0.76 },
-      cultist: { name: 'Kultis Naga', hp: 112, spd: 3.55, atk: 30, range: 10.6, r: 0.64 },
-      bone_archer: { name: 'Pemanah Sniper', hp: 105, spd: 3.9, atk: 30, range: 12.2, r: 0.6 },
-      shadow_stalker: { name: 'Assassin Bayangan', hp: 122, spd: 6.1, atk: 34, range: 1.85, r: 0.6 },
-      magma_golem: { name: 'Golem Magma', hp: 260, spd: 3.1, atk: 40, range: 2.25, r: 0.98 },
+      orc_brute: { name: 'Orc Berserker', hp: 108, spd: 4.15, atk: 18, range: 1.95, r: 0.76 },
+      cultist: { name: 'Kultis Naga', hp: 88, spd: 3.35, atk: 19, range: 10.2, r: 0.64 },
+      bone_archer: { name: 'Pemanah Sniper', hp: 80, spd: 3.65, atk: 16, range: 11.4, r: 0.6 },
+      shadow_stalker: { name: 'Assassin Bayangan', hp: 96, spd: 5.55, atk: 21, range: 1.85, r: 0.6 },
+      magma_golem: { name: 'Golem Magma', hp: 215, spd: 3.0, atk: 27, range: 2.25, r: 0.98 },
       ally_skeleton: { name: 'Ksatria Roh Sekutu', hp: 145, spd: 6.2, atk: 34, range: 1.9, r: 0.58 },
     };
 
@@ -1537,7 +1666,11 @@ export class GameWorld3D {
     shieldOrb.visible = false;
     mesh.add(shieldOrb);
 
-    const atkMult = (1 + (this.floor - 1) * 0.32) * (isElite ? 1.28 : 1) * frenzyMult;
+    const atkMult =
+      (1 + (this.floor - 1) * 0.36) *
+      (isElite ? 1.24 : 1) *
+      frenzyMult *
+      (isAlly ? 1 : this.getTierAtkMult());
 
     this.enemies.push({
       id: this.nextEnemyId++,
@@ -1593,7 +1726,7 @@ export class GameWorld3D {
     mesh.position.set(0, 0, -6.5);
     this.entitiesGroup.add(mesh);
 
-    const maxHp = Math.round(1650 * (1 + (floor - 1) * 0.8));
+    const maxHp = Math.round(1450 * (1 + (floor - 1) * 0.72) * this.getTierHpMult());
     const stunRing = new THREE.Mesh(
       new THREE.RingGeometry(1.1, 1.35, 24),
       new THREE.MeshBasicMaterial({ color: 0xffe14d, side: THREE.DoubleSide })
@@ -1618,8 +1751,8 @@ export class GameWorld3D {
       hp: maxHp,
       maxHp,
       shieldHp: 0,
-      speed: 3.15,
-      atk: 46 + (floor - 1) * 14,
+      speed: 3.05 + (floor - 1) * 0.16,
+      atk: Math.round((30 + (floor - 1) * 11) * this.getTierAtkMult()),
       range: 10.5,
       flankSide: 1,
       attackCooldown: 1.15,
@@ -1669,7 +1802,7 @@ export class GameWorld3D {
 
   private getEffectiveAtk(): number {
     const v = VESSELS[this.vesselId];
-    let mult = 1 + this.perm.atkLv * 0.1;
+    let mult = 1 + this.perm.atkLv * 0.1 + (this.runLevel - 1) * 0.08 + this.shopAtkBonus;
     if (this.hasInherited('treasure_hunger')) {
       mult += Math.min(1.2, Math.floor(this.gold / 40) * 0.03);
     }
@@ -1691,7 +1824,7 @@ export class GameWorld3D {
 
   private getEffectiveCrit(): number {
     const v = VESSELS[this.vesselId];
-    let crit = v.stats.crit;
+    let crit = v.stats.crit + (this.runLevel - 1) * 0.015;
     if (this.hasInherited('scavenger_instinct')) crit += 0.15;
     if (this.hasCard('piercing_rune')) crit += 0.15;
     if (this.isFrenzy()) crit += 0.18;
@@ -1700,6 +1833,7 @@ export class GameWorld3D {
 
   public triggerUltimate(): void {
     if (this.paused || this.ultCharge < 100) return;
+    this.callbacks.onPlayerAction?.('ult');
     this.ultCharge = 0;
     sfx.playUltimate();
     this.shakeIntensity = 0.52;
@@ -1737,7 +1871,7 @@ export class GameWorld3D {
       [...this.enemies].forEach((e) => {
         if (!e.isAlly && Math.hypot(e.x - this.playerX, e.z - this.playerZ) < 5.8) {
           e.stunTimer = Math.max(e.stunTimer, 1.5);
-          this.spawnLootBurst(e.x, e.z, 2, 0, false);
+          this.spawnLootBurst(e.x, e.z, 2, 0, 0, false, false, false, false);
           this.damageEnemy(e, atk * 3.5, 'physical', true, 0, -6.5);
         }
       });
@@ -1805,6 +1939,7 @@ export class GameWorld3D {
    */
   public triggerDash(): void {
     if (this.paused || this.dashCooldown > 0) return;
+    this.callbacks.onPlayerAction?.('dash');
     const cdBase = this.hasCard('phantom_boots') ? 1.25 : 1.9;
     this.dashCooldown = cdBase;
     this.dashTimer = 0.2;
@@ -1933,6 +2068,25 @@ export class GameWorld3D {
     if (!this.portalOpen || this.roomTransitionLocked) return;
     this.roomTransitionLocked = true;
     this.paused = true;
+    // Clear victory condition upon conquering Floor 3 Ancient Dragon King!
+    if (this.room === 3 && this.floor === 3 && !this.endlessMode) {
+      this.callbacks.onCampaignVictory({
+        floor: this.floor,
+        room: this.room,
+        level: this.runLevel,
+        runTimeSec: Math.round(this.runElapsedSec),
+        score: Math.round(this.score + 8000),
+        kills: this.totalKills,
+        gold: this.gold,
+        shardsEarned: this.shardsEarned + 25,
+        vesselId: this.vesselId,
+        inheritedSkillId: this.inheritedSkillId,
+        acquiredCards: [...this.acquiredCards],
+        cause: 'Menaklukkan Raja Naga Purba (Lantai 3)',
+        victory: true,
+      });
+      return;
+    }
     this.callbacks.onRoomCleared({
       floor: this.floor,
       room: this.room,
@@ -1978,6 +2132,7 @@ export class GameWorld3D {
 
   private update(dt: number, elapsed: number): void {
     if (!this.playerMesh) return;
+    this.runElapsedSec += dt;
 
     // Update live GLSL Shaders (Lava + Portal Vortex)
     for (const m of this.lavaShaderMats) m.uniforms.uTime.value = elapsed;
@@ -2068,6 +2223,7 @@ export class GameWorld3D {
       this.playerX += this.dashDirX * 20.5 * dt;
       this.playerZ += this.dashDirZ * 20.5 * dt;
     } else if (Math.hypot(moveX, moveZ) > 0.04) {
+      this.callbacks.onPlayerAction?.('move');
       const len = Math.max(1, Math.hypot(moveX, moveZ));
       const spd = this.getEffectiveSpeed();
       this.playerX += (moveX / len) * spd * dt;
@@ -2313,7 +2469,8 @@ export class GameWorld3D {
     splitting = false
   ): void {
     const slowMult = this.hasCard('dragon_slayer') ? 0.8 : 1;
-    const speed = (speedOverride ?? 14.5) * slowMult;
+    const floorSpdMult = this.floor === 1 ? 0.72 : this.floor === 2 ? 0.88 : 1.0;
+    const speed = (speedOverride ?? 13.8) * slowMult * floorSpdMult;
     const geo = splitting
       ? new THREE.DodecahedronGeometry(0.36, 0)
       : new THREE.OctahedronGeometry(0.25, 0);
@@ -2322,8 +2479,8 @@ export class GameWorld3D {
       new THREE.MeshStandardMaterial({
         color,
         emissive: color,
-        emissiveIntensity: 2.5,
-        roughness: 0.12,
+        emissiveIntensity: 1.35,
+        roughness: 0.16,
       })
     );
     if (!splitting) mesh.scale.set(0.85, 0.85, 1.65);
@@ -2934,38 +3091,52 @@ export class GameWorld3D {
     this.spawnBurstParticles(e.x, 1.0, e.z, e.isBoss ? 0xffb82e : 0xff5a36, e.isBoss ? 36 : 14);
     this.addScorchDecal(e.x, e.z, e.isBoss ? 3.5 : 1.4);
 
-    // Erupt physical 3D Magnetized Gold Coins, Soul Shards & Hearts!
-    const goldOrbs = e.isBoss ? 6 : e.isElite ? 3 : 2;
-    const shardOrbs = e.isBoss ? 5 : e.isElite ? 2 : 1;
-    const dropHeart = e.isBoss || (e.isElite && Math.random() < 0.45) || (this.hasInherited('scavenger_instinct') && Math.random() < 0.25);
-    this.spawnLootBurst(e.x, e.z, goldOrbs, shardOrbs, dropHeart);
+    // Erupt physical 3D Magnetized Gold Coins, XP Crystals, Soul Shards & Hearts!
+    const goldOrbs = e.isBoss ? (e.isMiniBoss ? 4 : 6) : e.isElite ? 3 : 2;
+    const shardOrbs = e.isBoss
+      ? e.isMiniBoss
+        ? 3
+        : 5
+      : e.isElite
+        ? 1
+        : Math.random() < 0.25
+          ? 1
+          : 0;
+    const xpAmount = e.isBoss ? (e.isMiniBoss ? 85 : 150) : e.isElite ? 34 : 22;
+    // Grant 50% XP immediately on kill so XP bar visibly surges right away, +50% via magnetic Cyan XP crystals!
+    this.gainXp(Math.round(xpAmount * 0.5));
+    const dropHeart =
+      e.isBoss ||
+      (e.isElite && Math.random() < 0.38) ||
+      (this.hasInherited('scavenger_instinct') && Math.random() < 0.2);
+    this.spawnLootBurst(e.x, e.z, goldOrbs, shardOrbs, Math.round(xpAmount * 0.5), e.isBoss, e.isMiniBoss, e.isElite, dropHeart);
 
-    this.score += (e.isBoss ? 4200 : e.isElite ? 480 : 240) * (1 + Math.min(3.5, this.combo * 0.06));
+    this.score += (e.isBoss ? 3800 : e.isElite ? 450 : 220) * (1 + Math.min(3.0, this.combo * 0.05));
 
-    let killCharge = e.isBoss ? 65 : e.isElite ? 16 : 10;
+    let killCharge = e.isBoss ? 55 : e.isElite ? 15 : 10;
     if (this.hasCard('mana_harvester')) killCharge *= 1.4;
     if (this.hasInherited('draconic_aura')) {
-      killCharge += 12;
-      this.healPlayer(Math.round(this.maxHp * 0.06));
+      killCharge += 8;
+      this.healPlayer(Math.round(this.maxHp * 0.03));
     }
     if (this.hasInherited('soul_siphon')) {
-      killCharge += 15;
-      this.healPlayer(Math.round(this.maxHp * 0.07));
-      const nextFoe = this.findNearestEnemy(e.x, e.z, 12);
+      killCharge += 10;
+      this.healPlayer(Math.round(this.maxHp * 0.035));
+      const nextFoe = this.findNearestEnemy(e.x, e.z, 11);
       if (nextFoe) {
         this.spawnLightningArc(e.x, e.z, nextFoe.x, nextFoe.z);
-        this.damageEnemy(nextFoe, this.getEffectiveAtk() * 1.15, 'necro', false, 0, 0, true);
+        this.damageEnemy(nextFoe, this.getEffectiveAtk() * 0.9, 'necro', false, 0, 0, true);
       }
     }
-    if (this.hasCard('crimson_fang')) this.healPlayer(6);
+    if (this.hasCard('crimson_fang')) this.healPlayer(5);
     this.ultCharge = Math.min(100, this.ultCharge + killCharge);
 
     if (e.isBoss) {
       sfx.playLevelUp();
       this.hitStopTimer = 0.065;
-      this.shakeIntensity = 0.72;
-      this.spawnShockwave(e.x, e.z, 7.5, '#ffce38');
-      this.addFloatingText(e.x, 3.0, e.z, e.isMiniBoss ? 'MINI-BOSS TUMBANG!' : 'NAGA PURBA TUMBANG!', '#ffd43b', 1.5);
+      this.shakeIntensity = 0.65;
+      this.spawnShockwave(e.x, e.z, 6.2, '#ffce38');
+      this.addFloatingText(e.x, 3.0, e.z, e.isMiniBoss ? 'MINI-BOSS TUMBANG!' : 'NAGA PURBA TUMBANG!', '#ffd43b', 1.45);
     }
   }
 
@@ -2974,32 +3145,47 @@ export class GameWorld3D {
     z: number,
     goldCount: number,
     shardCount: number,
-    dropHeart: boolean
+    xpAmount: number,
+    isBoss?: boolean,
+    isMiniBoss?: boolean,
+    isElite?: boolean,
+    dropHeart = false
   ): void {
     const scavMult = this.hasInherited('scavenger_instinct') ? 1.4 : 1;
     const shardMult =
-      scavMult * (1 + this.perm.shardLv * 0.15) * (this.blessingId === 'fate_dice' ? 1.35 : 1);
+      (this.hasInherited('scavenger_instinct') ? 1.25 : 1) *
+      (1 + this.perm.shardLv * 0.15) *
+      (this.blessingId === 'fate_dice' ? 1.25 : 1);
 
-    const makeOrb = (kind: 'gold' | 'shard' | 'heart', val: number) => {
-      const col = kind === 'gold' ? 0xffd43b : kind === 'shard' ? 0xc084fc : 0xff4d6d;
+    const makeOrb = (kind: 'gold' | 'shard' | 'heart' | 'xp', val: number) => {
+      const col =
+        kind === 'gold'
+          ? 0xffd43b
+          : kind === 'shard'
+            ? 0xc084fc
+            : kind === 'xp'
+              ? 0x44ddff
+              : 0xff4d6d;
       const geo =
         kind === 'gold'
           ? new THREE.CylinderGeometry(0.22, 0.22, 0.08, 10)
-          : new THREE.OctahedronGeometry(0.24, 0);
+          : kind === 'xp'
+            ? new THREE.OctahedronGeometry(0.18, 0)
+            : new THREE.OctahedronGeometry(0.24, 0);
       const mesh = new THREE.Mesh(
         geo,
         new THREE.MeshStandardMaterial({
           color: col,
           emissive: col,
-          emissiveIntensity: 1.8,
-          roughness: 0.18,
-          metalness: 0.65,
+          emissiveIntensity: 1.35,
+          roughness: 0.2,
+          metalness: 0.6,
         })
       );
       mesh.position.set(x, 0.85, z);
       this.fxGroup.add(mesh);
       const ang = Math.random() * Math.PI * 2;
-      const spd = 2.2 + Math.random() * 3.2;
+      const spd = 2.0 + Math.random() * 2.8;
       this.lootOrbs.push({
         kind,
         value: val,
@@ -3007,7 +3193,7 @@ export class GameWorld3D {
         y: 0.85,
         z,
         vx: Math.cos(ang) * spd,
-        vy: 4.5 + Math.random() * 2.5,
+        vy: 4.2 + Math.random() * 2.2,
         vz: Math.sin(ang) * spd,
         age: 0,
         mesh,
@@ -3017,16 +3203,23 @@ export class GameWorld3D {
     for (let i = 0; i < goldCount; i++) {
       makeOrb('gold', Math.round((8 + this.floor * 3) * scavMult));
     }
+    const baseShardVal = isBoss ? (isMiniBoss ? 4 : 5) : isElite ? 3 : 1;
     for (let i = 0; i < shardCount; i++) {
-      makeOrb('shard', Math.max(1, Math.round((3 + this.floor) * shardMult)));
+      makeOrb('shard', Math.max(1, Math.round(baseShardVal * shardMult)));
+    }
+    // Always drop visible Cyan XP Crystals so leveling is tactile and obvious!
+    const xpOrbs = isBoss ? 4 : isElite ? 2 : 1;
+    const perXp = Math.max(8, Math.round(xpAmount / xpOrbs));
+    for (let i = 0; i < xpOrbs; i++) {
+      makeOrb('xp', perXp);
     }
     if (dropHeart) {
-      makeOrb('heart', Math.round(this.maxHp * 0.16));
+      makeOrb('heart', Math.round(this.maxHp * 0.14));
     }
   }
 
   private updateLootOrbs(dt: number, elapsed: number): void {
-    const magnetRange = this.portalOpen ? 30.0 : 5.4;
+    const magnetRange = this.portalOpen ? 30.0 : 8.2;
     for (let i = this.lootOrbs.length - 1; i >= 0; i--) {
       const o = this.lootOrbs[i];
       o.age += dt;
@@ -3055,9 +3248,10 @@ export class GameWorld3D {
 
       o.mesh.position.set(o.x, o.y + Math.sin(elapsed * 6 + i) * 0.08, o.z);
 
-      if (dist < 1.05 && o.age > 0.18) {
+      if (dist < 1.15 && o.age > 0.16) {
         if (o.kind === 'gold') this.gold += o.value;
         else if (o.kind === 'shard') this.shardsEarned += o.value;
+        else if (o.kind === 'xp') this.gainXp(o.value);
         else this.healPlayer(o.value);
 
         sfx.playGemPickup(this.gemStreak++);
@@ -3828,13 +4022,16 @@ export class GameWorld3D {
       this.hp = 0;
       this.paused = true;
       this.pushHudSnapshot();
+      // ZERO death-farming: 0 kills = 0 Soul Shards!
       this.callbacks.onPlayerDied({
         floor: this.floor,
         room: this.room,
+        level: this.runLevel,
+        runTimeSec: Math.round(this.runElapsedSec),
         score: Math.round(this.score),
         kills: this.totalKills,
         gold: this.gold,
-        shardsEarned: Math.max(12, this.shardsEarned),
+        shardsEarned: this.shardsEarned,
         vesselId: this.vesselId,
         inheritedSkillId: this.inheritedSkillId,
         acquiredCards: [...this.acquiredCards],
@@ -3992,16 +4189,25 @@ export class GameWorld3D {
     color: string,
     scale = 1
   ): void {
-    if (this.floatTexts.length > 30) this.floatTexts.shift();
+    // Cap popups to 12 and stagger nearby hits vertically so numbers NEVER overlap into unreadable blobs
+    let staggerY = 0;
+    let staggerX = 0;
+    for (const existing of this.floatTexts) {
+      if (Math.hypot(existing.worldX - worldX, existing.worldZ - worldZ) < 1.35 && existing.life > 0.45) {
+        staggerY += 0.46;
+        staggerX += (this.floatTexts.length % 2 === 0 ? 0.35 : -0.35);
+      }
+    }
+    if (this.floatTexts.length >= 12) this.floatTexts.shift();
     this.floatTexts.push({
-      worldX,
-      worldY,
+      worldX: worldX + staggerX,
+      worldY: worldY + Math.min(1.8, staggerY),
       worldZ,
       text,
       color,
-      scale,
-      life: 0.85,
-      maxLife: 0.85,
+      scale: Math.min(1.22, scale),
+      life: 0.78,
+      maxLife: 0.78,
     });
   }
 
@@ -4109,20 +4315,23 @@ export class GameWorld3D {
     }
 
     const proj = new THREE.Vector3();
+    const padX = 58 * dpr;
+    const padTop = 76 * dpr;
+    const padBot = 104 * dpr;
     for (const ft of this.floatTexts) {
       proj.set(ft.worldX, ft.worldY, ft.worldZ);
       proj.project(this.camera);
       if (proj.z >= 1) continue;
-      const sx = (proj.x * 0.5 + 0.5) * w;
-      const sy = (-proj.y * 0.5 + 0.5) * h;
+      const sx = THREE.MathUtils.clamp((proj.x * 0.5 + 0.5) * w, padX, Math.max(padX, w - padX));
+      const sy = THREE.MathUtils.clamp((-proj.y * 0.5 + 0.5) * h, padTop, Math.max(padTop, h - padBot));
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.45);
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      const px = Math.round(16 * ft.scale * dpr);
+      const px = Math.round(14.5 * ft.scale * dpr);
       ctx.font = `900 ${px}px "Chakra Petch", "Bahnschrift", sans-serif`;
       ctx.textAlign = 'center';
-      ctx.lineWidth = 3.6 * dpr;
+      ctx.lineWidth = 3.2 * dpr;
       ctx.strokeStyle = '#061326';
       ctx.strokeText(ft.text, sx, sy);
       ctx.fillStyle = ft.color;
@@ -4141,6 +4350,11 @@ export class GameWorld3D {
       maxHp: this.maxHp,
       shield: Math.round(this.shield),
       maxShield: this.maxShield,
+      level: this.runLevel,
+      xp: this.runXp,
+      xpToNext: this.xpToNext,
+      runTimeSec: Math.floor(this.runElapsedSec),
+      endlessMode: this.endlessMode,
       ultCharge: Math.floor(this.ultCharge),
       dashCooldownPct: THREE.MathUtils.clamp(1 - this.dashCooldown / cdBase, 0, 1),
       potions: this.potions,

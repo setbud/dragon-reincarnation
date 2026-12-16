@@ -314,11 +314,16 @@ export function animateRigLimbs(
       if (flashActive) {
         if (mat.userData.origEmissive === undefined) {
           mat.userData.origEmissive = mat.emissive.getHex();
+          mat.userData.origEmissiveInt = mat.emissiveIntensity;
         }
-        mat.emissive.setHex(0xffffff);
+        // Subtle crisp crimson-amber hit flash (NEVER pure white blow-out!)
+        mat.emissive.setHex(0x882418);
+        mat.emissiveIntensity = Math.min(0.68, Math.max(0.42, mat.userData.origEmissiveInt));
       } else if (mat.userData.origEmissive !== undefined) {
         mat.emissive.setHex(mat.userData.origEmissive);
+        mat.emissiveIntensity = mat.userData.origEmissiveInt ?? 1;
         delete mat.userData.origEmissive;
+        delete mat.userData.origEmissiveInt;
       }
     }
   }

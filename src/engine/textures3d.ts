@@ -408,10 +408,11 @@ export function createAnimatedLavaShaderMaterial(isAbyss = false): THREE.ShaderM
         float magma = smoothstep(0.28, 0.78, n2);
         vec3 col = mix(uColorCrust, uColorMid, smoothstep(0.18, 0.56, magma));
         col = mix(col, uColorHot, smoothstep(0.58, 0.92, magma));
-        // Subtle glowing edge heat
+        // Recessed dark basalt border so lava sits inside stone pit instead of glowing like a flat carpet
         float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-        col *= 0.75 + 0.45 * smoothstep(0.0, 0.14, edge);
-        gl_FragColor = vec4(col * 1.35, 1.0);
+        float rimFade = smoothstep(0.0, 0.16, edge);
+        col = mix(uColorCrust * 0.65, col, rimFade);
+        gl_FragColor = vec4(col * 0.9, 1.0);
       }
     `,
   });

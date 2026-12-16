@@ -370,29 +370,66 @@ input:focus-visible {
   -webkit-text-stroke: 1.2px rgba(130, 44, 5, 0.72);
 }
 
-/* Active Loadout Pill */
-.loadout-pill {
+/* Active Vessel Showcase Card synced to current equipped Vessel */
+.active-vessel-showcase {
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(8, 23, 44, 0.86);
-  border: 1px solid rgba(110, 205, 255, 0.42);
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: #d6ecff;
+  gap: 11px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: linear-gradient(125deg, rgba(14, 34, 62, 0.92), rgba(7, 19, 36, 0.95));
+  border: 1.5px solid var(--v-tint, #44ddff);
+  box-shadow: 0 8px 20px rgba(0, 8, 22, 0.55), inset 0 1px rgba(255, 255, 255, 0.14);
 }
 
-.loadout-pill b {
+.avs-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.avs-meta small {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.68rem;
+  color: var(--v-tint, #44ddff);
+  letter-spacing: 0.05em;
+}
+
+.avs-meta strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 800;
+  color: #fff;
+}
+
+.avs-meta span {
+  display: block;
+  font-size: 0.72rem;
+  color: #c3dcf2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.avs-meta b {
   color: var(--gold);
 }
 
-.loadout-pill em {
+.avs-meta em {
   font-style: normal;
   color: var(--cyan);
+}
+
+.lb-row.is-me {
+  background: rgba(255, 206, 56, 0.14);
+  border-radius: 5px;
+  padding: 2px 5px;
+}
+
+.lb-row.is-me .lb-name {
+  color: #ffe88a;
 }
 
 /* Primary Golden Start Button & Sub-Actions */
@@ -540,8 +577,9 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  font-size: 0.74rem;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.72rem;
   padding: 2px 0;
 }
 
@@ -687,6 +725,70 @@ input:focus-visible {
 .vitals-Nums small {
   font-size: 0.7rem;
   color: #9be7ff;
+}
+
+.lv-pill {
+  font-style: normal;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 0.7rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #0d5c8c, #163761);
+  border: 1px solid #59e3ff;
+  color: #dff9ff;
+}
+
+.xp-strip {
+  margin-top: 3px;
+  height: 3.5px;
+  background: rgba(22, 46, 74, 0.9);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.xp-strip i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #7df9ff);
+  transition: width 0.2s ease;
+}
+
+.obj-meta-inline {
+  color: #c5e2ff;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.onboarding-pill {
+  position: absolute;
+  left: 50%;
+  bottom: max(96px, calc(env(safe-area-inset-bottom) + 88px));
+  transform: translateX(-50%);
+  max-width: min(90vw, 480px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(9, 32, 60, 0.94);
+  border: 1px solid rgba(68, 221, 255, 0.65);
+  box-shadow: 0 6px 16px rgba(0, 8, 22, 0.65);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #e6f6ff;
+  pointer-events: auto;
+}
+
+.onboarding-pill button {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(68, 221, 255, 0.2);
+  color: #7eeeff;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.68rem;
+  flex-shrink: 0;
 }
 
 .hp-segments {
@@ -1047,8 +1149,18 @@ input:focus-visible {
     margin-top: 102px;
   }
   .tactical-slot-btn {
-    min-width: 62px;
-    min-height: 56px;
+    min-width: 56px;
+    min-height: 48px;
+    padding: 3px 6px;
+  }
+  .hud-ult-btn {
+    width: 72px;
+    height: 72px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  .onboarding-pill {
+    font-size: 0.69rem;
+    padding: 5px 10px;
   }
 }
 
@@ -1067,21 +1179,21 @@ input:focus-visible {
   }
 }
 
-/* Tactical Center Banner */
+/* Tactical Center Banner (wrapping-safe: NEVER truncates to "PORTA..."!) */
 .hud-banner {
   position: absolute;
   left: 50%;
-  bottom: max(136px, calc(env(safe-area-inset-bottom) + 124px));
+  bottom: max(96px, calc(env(safe-area-inset-bottom) + 88px));
   transform: translateX(-50%);
-  padding: 7px 18px;
-  max-width: 92vw;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding: 7px 16px;
+  max-width: min(88vw, 520px);
+  text-align: center;
+  line-height: 1.25;
+  white-space: normal;
   clip-path: var(--angle-sm);
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: clamp(0.76rem, 2.5vw, 0.94rem);
+  font-size: clamp(0.74rem, 2.3vw, 0.9rem);
   letter-spacing: 0.04em;
   background: rgba(5, 24, 52, 0.92);
   border-left: 4px solid var(--gold);
@@ -1250,11 +1362,11 @@ input:focus-visible {
   color: #fff;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 0.66rem;
-  padding: 2px 9px;
+  font-size: 0.64rem;
+  padding: 2px 8px;
   white-space: nowrap;
-  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
-  border: 1px solid rgba(130, 220, 255, 0.45);
+  clip-path: polygon(6% 0, 100% 0, 94% 100%, 0 100%);
+  border: 1px solid rgba(130, 220, 255, 0.5);
 }
 
 @media (max-width: 420px) {
@@ -1310,27 +1422,14 @@ dialog.game-dialog::backdrop {
   scrollbar-color: #466d91 #0e223b;
 }
 
-.modal-card::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  right: 68px;
-  width: 72px;
-  height: 6px;
-  background: repeating-linear-gradient(115deg, var(--gold) 0 7px, transparent 8px 13px);
-}
-
 .modal-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
-  position: sticky;
-  top: -4px;
-  z-index: 5;
-  background: linear-gradient(180deg, #153354 78%, rgba(21, 51, 84, 0));
-  padding-bottom: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(110, 198, 255, 0.22);
 }
 
 .modal-header small {
@@ -1754,6 +1853,108 @@ dialog.game-dialog::backdrop {
   font-family: var(--font-display);
   font-weight: 800;
   font-size: 0.88rem;
+}
+
+.btn-action-danger {
+  min-height: 46px;
+  padding: 9px 16px;
+  clip-path: var(--angle-sm);
+  background: linear-gradient(165deg, #dc2626, #881337);
+  color: #fff;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.88rem;
+}
+
+.synergy-unlock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: linear-gradient(120deg, rgba(168, 85, 247, 0.35), rgba(255, 206, 56, 0.25));
+  border: 1px solid #ffce38;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.68rem;
+  color: #ffea8a;
+}
+
+.merchant-strip {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(7, 20, 38, 0.84);
+  border: 1px solid rgba(255, 206, 56, 0.35);
+}
+
+.merchant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+}
+
+.shop-toast {
+  display: block;
+  margin-bottom: 8px;
+  color: #4ade80;
+  font-weight: 700;
+  font-size: 0.78rem;
+}
+
+.merchant-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.merchant-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #1b3858, #0e223b);
+  border: 1px solid rgba(114, 195, 255, 0.38);
+  text-align: left;
+  min-height: 54px;
+}
+
+.merchant-btn b {
+  font-size: 0.78rem;
+  color: #eef8ff;
+}
+
+.merchant-btn span {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.78rem;
+  color: var(--gold);
+}
+
+@media (max-width: 680px) {
+  .merchant-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.exit-confirm-box {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(127, 29, 29, 0.35);
+  border: 1.5px solid #ff6b6b;
+}
+
+.exit-confirm-box p {
+  margin: 0 0 10px;
+  font-size: 0.84rem;
+  color: #ffe2e6;
 }
 
 @media (max-height: 540px) {
